@@ -272,6 +272,7 @@ class Settings:
     cloud_keep_local: bool = True   # 上传完保留本地文件（关掉则移到回收站）
     check_app_update: bool = True   # 启动时检查软件新版本（GitHub 发布页）
     skip_app_version: str = ''      # 用户选了「跳过这个版本」的版本号
+    update_repo: str = ''           # 自建更新源仓库（owner/repo）；留空时读打包内置或非上游 git origin
     save_subs: bool = True        # 字幕（B站 CC / YouTube 等）
     sub_langs: str = 'zh_orig'
     embed_subs: bool = False      # 把字幕放进视频文件里（播放器的字幕菜单里开关），不另存 .srt

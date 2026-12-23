@@ -815,7 +815,9 @@ class PageTest(kit.Smoke):
                 panel._refresh_deno()
                 panel._deno_clicked()
                 kit.spin(lambda: panel.deno_btn.isEnabled(), why='YouTube 组件查完')
-        with mock.patch.object(app_update, 'check', lambda *_a, **_k: REL):
+        with mock.patch.object(app_update, 'resolve_update_repo', lambda *_a, **_k: 'alice/link-downloader-summary'), \
+             mock.patch.object(app_update, 'check_upstream', lambda *_a, **_k: None), \
+             mock.patch.object(app_update, 'check', lambda *_a, **_k: REL):
             kit.step(panel._check_app, update_ui.UpdateDialog)
             kit.step(panel._check_app, update_ui.UpdateDialog)          # 查到了：按钮变成「查看更新」
             WIN._check_app_update()

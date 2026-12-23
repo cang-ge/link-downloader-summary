@@ -149,3 +149,122 @@ BURNED_MARK = ' [弹幕版]'          # 弹幕版的文件名最后加的
 
 def has_danmaku(info):
     return 'danmaku' in (info.get('subtitles') or {})
+
+
+_ASS_TAG_RE = re.compile(r'\{\\[^}]*\}')
+_ANY_TAG_RE = re.compile(r'<[^>\n]*>')
+_WS_RE = re.compile(r'[ \t]+')
+_CJK_RE = re.compile(r'[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]')
+_VTT_SKIP_PREFIXES = ('WEBVTT', 'NOTE', 'STYLE', 'REGION', 'Kind:', 'Language:')
+
+
+def _fmt_ts(sec):
+    sec = max(0, int(sec))
+    h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
+    return f'{h}:{m:02d}:{s:02d}' if h else f'{m:02d}:{s:02d}'
+
+
+def _parse_cue_sec(token):
+    parts = token.replace(',', '.').split(':')
+    if len(parts) == 2:
+        h, m, s = 0, int(parts[0]), float(parts[1])
+    else:
+        h, m, s = int(parts[0]), int(parts[1]), float(parts[2])
+    return h * 3600 + m * 60 + s
+
+
+def _clean_sub_line(line):
+    line = _ASS_TAG_RE.sub('', line)
+    line = _ANY_TAG_RE.sub('', line)
+    line = html.unescape(line).replace('\xa0', ' ')
+    return _WS_RE.sub(' ', line).strip()
+
+
+def _join_parts(left, right):
+    if not left:
+        return right
+    if not right:
+        return left
+    if _CJK_RE.match(left[-1]) or _CJK_RE.match(right[0]):
+        return left + right
+    return f'{left} {right}'
+
+
+def parse_subtitle_cues(raw_text):
+    """解析 SRT / WebVTT 为有序的 [(开始秒, 文本), ...]，自动去重 YouTube 滚动自动字幕。"""
+    text = (raw_text or '').lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
+    cues = []
+    recent = []
+    for block in re.split(r'\n{2,}', text):
+        stripped = block.strip()
+        if not stripped or stripped.startswith(_VTT_SKIP_PREFIXES):
+            continue
+        m = _CUE_RE.search(block)
+        if not m:
+            continue
+        start = _parse_cue_sec(m.group(1))
+        raw_lines = [_clean_sub_line(ln) for ln in m.group(3).split('\n')]
+        lines = [ln for ln in raw_lines if ln]
+        if not lines:
+            continue
+        # 跳过与最近输出行尾部重叠的滚动字幕前缀（如两行滑动窗口）
+        skip = 0
+        max_k = min(len(lines), len(recent))
+        for k in range(max_k, 0, -1):
+            if lines[:k] == recent[-k:]:
+                skip = k
+                break
+        lines = lines[skip:]
+        for line in lines:
+            if cues:
+                prev_start, prev_text = cues[-1]
+                if line == prev_text:
+                    continue
+                if line.startswith(prev_text) and start - prev_start < 2.5:
+                    cues[-1] = (prev_start, line)
+                    if recent:
+                        recent[-1] = line
+                    else:
+                        recent.append(line)
+                    continue
+            cues.append((start, line))
+            recent.append(line)
+            if len(recent) > 4:
+                recent.pop(0)
+    return cues
+
+
+def format_transcript(raw_text, *, title='', uploader='', url='', duration=0, lang_label=''):
+    """把 SRT/VTT 清洗为适合发给 Gemini 总结的带时间戳纯文本文字稿。"""
+    header = []
+    if title:
+        header.append(f'标题：{title}')
+    if uploader:
+        header.append(f'作者：{uploader}')
+    if duration and duration > 0:
+        header.append(f'时长：{_fmt_ts(duration)}')
+    if lang_label:
+        header.append(f'语言：{lang_label}')
+    if url:
+        header.append(f'链接：{url}')
+    prefix = ('\n'.join(header) + '\n---\n\n') if header else ''
+
+    cues = parse_subtitle_cues(raw_text)
+    if not cues:
+        raw_lines = [_clean_sub_line(ln) for ln in (raw_text or '').lstrip('\ufeff').splitlines()]
+        body_lines = [ln for ln in raw_lines if ln and not ln.startswith(_VTT_SKIP_PREFIXES)]
+        return prefix + '\n'.join(body_lines) + ('\n' if body_lines else '')
+
+    blocks = []
+    block_start = prev_start = cues[0][0]
+    block_text = cues[0][1]
+    for cue_start, cue_text in cues[1:]:
+        if (cue_start - block_start >= 30.0) or (cue_start - prev_start >= 4.0) or (len(block_text) >= 240):
+            blocks.append(f'[{_fmt_ts(block_start)}] {block_text}')
+            block_start = cue_start
+            block_text = cue_text
+        else:
+            block_text = _join_parts(block_text, cue_text)
+        prev_start = cue_start
+    blocks.append(f'[{_fmt_ts(block_start)}] {block_text}')
+    return prefix + '\n\n'.join(blocks) + '\n'

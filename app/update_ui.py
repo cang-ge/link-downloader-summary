@@ -195,18 +195,20 @@ class UpdateDialog(ui.Dialog):
     None（以后再说、关掉）。"""
     WIDTH = 580
 
-    def __init__(self, host, rel, proxy=''):
-        super().__init__(host, f'{APP_NAME} {rel["version"]}', width=self.WIDTH)
+    def __init__(self, host, rel, proxy='', upstream_only=False):
+        self.upstream_only = bool(upstream_only or rel.get('upstream_only'))
+        title = f'上游新版本 {rel["version"]}' if self.upstream_only else f'{APP_NAME} {rel["version"]}'
+        super().__init__(host, title, width=self.WIDTH)
         self.rel, self.proxy = rel, proxy
         self.installer = ''
         self._run = 0                   # 第几次下载；取消、关窗口时也加一，正在下的那次就知道该停了
         self._busy = False
         self.title.setWordWrap(False)
         self.head.insertWidget(0, ui.Spark(30))
-        bits = [f'当前 {APP_VERSION}']
+        bits = [f'当前基线 {APP_VERSION}', f'上游 {app_update.UPSTREAM_REPO}'] if self.upstream_only else [f'当前 {APP_VERSION}']
         if fmt_date(rel.get('published')):
             bits.append(f'发布于 {fmt_date(rel["published"])}')
-        if rel.get('size'):
+        if not self.upstream_only and rel.get('size'):
             bits.append(f'安装包 {fmt_size(rel["size"])}')
         sub = QLabel(' · '.join(bits))
         sub.setObjectName('dialogSub')
@@ -228,9 +230,18 @@ class UpdateDialog(ui.Dialog):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(link)
+        if not self.upstream_only:
+            row.addSpacing(14)
+            up_link = QPushButton('查看上游更新')
+            up_link.setObjectName('link')
+            up_link.setCursor(Qt.PointingHandCursor)
+            up_link.setFocusPolicy(Qt.NoFocus)
+            up_link.setToolTip(f'打开上游原项目 {app_update.UPSTREAM_REPO} 的 Releases 页面')
+            up_link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(app_update.UPSTREAM_RELEASES_PAGE)))
+            row.addWidget(up_link)
         row.addStretch(1)
-        self.direct = can_install(rel)
-        self.mirror = (rel.get('mirror') if installed_copy() else rel.get('mirror_zip') or rel.get('mirror')) or ''
+        self.direct = False if self.upstream_only else can_install(rel)
+        self.mirror = '' if self.upstream_only else ((rel.get('mirror') if installed_copy() else rel.get('mirror_zip') or rel.get('mirror')) or '')
         self.mirror_btn = QPushButton('下载慢、打不开？用镜像下载')
         self.mirror_btn.setObjectName('link')
         self.mirror_btn.setCursor(Qt.PointingHandCursor)
@@ -253,14 +264,24 @@ class UpdateDialog(ui.Dialog):
         self.body.addWidget(self.progress)
         self.body.addSpacing(6)
         self.body.addWidget(self.status)
-        self.skip_btn = self.add_button('跳过此版本', 'skip', 'link', left=True)
-        self.later_btn = self.add_button('以后再说')
-        self.go_btn = self.add_button('下载并安装' if self.direct else '去下载页', 'go', 'primary')
-        for b, fn in ((self.go_btn, self._go), (self.later_btn, self._later)):
-            b.clicked.disconnect()
-            b.clicked.connect(fn)
-        if not self.direct and getattr(sys, 'frozen', False) and installed_copy():
-            self._set_status('GitHub 没有给出这个安装包的校验值，为安全起见不自动安装：请到下载页手动下载。')
+        if self.upstream_only:
+            self.skip_btn = QPushButton()
+            self.skip_btn.hide()
+            self.later_btn = self.add_button('关闭')
+            self.go_btn = self.add_button('去上游 GitHub 查看', 'go', 'primary')
+            for b, fn in ((self.go_btn, self._go), (self.later_btn, self._later)):
+                b.clicked.disconnect()
+                b.clicked.connect(fn)
+            self._set_status('这是上游原项目的新版本（只读查看，不会覆盖当前二开版）。如需跟进修复，可在 GitHub 合并上游更新后由 Actions 自动打包。')
+        else:
+            self.skip_btn = self.add_button('跳过此版本', 'skip', 'link', left=True)
+            self.later_btn = self.add_button('以后再说')
+            self.go_btn = self.add_button('下载并安装' if self.direct else '去下载页', 'go', 'primary')
+            for b, fn in ((self.go_btn, self._go), (self.later_btn, self._later)):
+                b.clicked.disconnect()
+                b.clicked.connect(fn)
+            if not self.direct and getattr(sys, 'frozen', False) and installed_copy():
+                self._set_status('GitHub 没有给出这个安装包的校验值，为安全起见不自动安装：请到下载页手动下载。')
         self.sig = _Sig()
         self.sig.progress.connect(self._on_progress)
         self.sig.done.connect(self._on_done)

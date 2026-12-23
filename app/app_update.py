@@ -35,9 +35,101 @@ RELEASES_PAGE = f'https://github.com/{REPO}/releases/latest'
 # 只有完整的文件地址能打开；刚发布的几分钟里可能还没有新版本
 MIRROR = 'https://dl.moyerzhang.com/'
 _API = f'https://api.github.com/repos/{REPO}/releases/latest'
+UPSTREAM_REPO = REPO
+UPSTREAM_URL = f'https://github.com/{UPSTREAM_REPO}'
+UPSTREAM_RELEASES_PAGE = f'https://github.com/{UPSTREAM_REPO}/releases'
+SUGGESTED_FORK_NAME = 'link-downloader-summary'
+_REPO_RE = re.compile(r'^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$')
+
+
+def normalize_repo(raw):
+    """规范化 GitHub 仓库为 owner/repo；不合法则返回空串。"""
+    text = (raw or '').strip()
+    if not text:
+        return ''
+    m = re.match(r'^git@github\.com:(.+)$', text, re.I)
+    if m:
+        text = m.group(1)
+    else:
+        m = re.match(r'^https?://github\.com/(.+)$', text, re.I)
+        if m:
+            text = m.group(1)
+    text = text.strip().strip('/')
+    if text.lower().endswith('.git'):
+        text = text[:-4]
+    if '/' not in text or '..' in text or not _REPO_RE.fullmatch(text):
+        return ''
+    return text
+
+
+def repo_url(repo):
+    norm = normalize_repo(repo)
+    return f'https://github.com/{norm}' if norm else ''
+
+
+def releases_page(repo):
+    norm = normalize_repo(repo)
+    return f'https://github.com/{norm}/releases/latest' if norm else UPSTREAM_RELEASES_PAGE
+
+
+def bundled_update_repo():
+    """读取打包期写入的 _internal/update_repo.txt（或根目录同名文件）。"""
+    import sys
+    bases = []
+    if getattr(sys, '_MEIPASS', ''):
+        bases.append(sys._MEIPASS)
+    try:
+        from .config import ROOT
+        bases.append(ROOT)
+    except Exception:  # noqa: BLE001
+        pass
+    for base in bases:
+        path = os.path.join(base, 'update_repo.txt')
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                norm = normalize_repo(f.read())
+                if norm:
+                    return norm
+        except OSError:
+            continue
+    return ''
+
+
+def git_origin_repo():
+    """源码运行时尝试从 .git/config 读取 origin；若仍指向上游则返回空串以防误覆盖。"""
+    import sys
+    if getattr(sys, 'frozen', False):
+        return ''
+    try:
+        from .config import ROOT
+        cfg_path = os.path.join(ROOT, '.git', 'config')
+        if not os.path.isfile(cfg_path):
+            return ''
+        with open(cfg_path, 'r', encoding='utf-8', errors='replace') as f:
+            in_origin = False
+            for line in f:
+                s = line.strip()
+                if s.startswith('['):
+                    in_origin = (s.lower() == '[remote "origin"]')
+                elif in_origin and s.lower().startswith('url'):
+                    _, sep, val = s.partition('=')
+                    if sep:
+                        norm = normalize_repo(val)
+                        if norm and norm.lower() != UPSTREAM_REPO.lower():
+                            return norm
+    except Exception:  # noqa: BLE001
+        pass
+    return ''
+
+
+def resolve_update_repo(configured=''):
+    """按优先级解析自建更新源：用户配置 > 打包内置 > 非上游 git origin；绝不静默回落到上游。"""
+    return normalize_repo(configured) or bundled_update_repo() or git_origin_repo() or ''
 
 _ASSET = {
-    'windows': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-windows(?:-setup\.exe|\.zip)$'),
+    'windows': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*(?:-[A-Za-z0-9.]+)?)-windows(?:-setup\.exe|\.zip)$'),
     'android': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-android\.apk$'),
 }
 _PLATFORM_TAGS = {'windows': ('电脑版', 'Windows', 'PC', '桌面版'), 'android': ('安卓版', 'Android', '手机版')}
@@ -103,7 +195,7 @@ def parse_notes(body, platform):
     return [{'title': '', 'items': plain}] if plain else []
 
 
-def parse_release(data, platform, current=APP_VERSION):
+def parse_release(data, platform, current=APP_VERSION, repo=REPO):
     """从 GitHub API 返回的发布信息里找这个平台比 current 新的版本。没有新版返回 None。
     返回 {'version', 'page', 'download', 'notes', 'sections', 'published', 'size', 'digest', 'name', 'mirror', 'mirror_zip'}：
     sections 是分好组的更新内容（见 parse_notes），published 发布时间（ISO 格式），
@@ -131,13 +223,15 @@ def parse_release(data, platform, current=APP_VERSION):
     body = data.get('body') or ''
     zip_name = f'LinkDownloader-{best}-windows.zip'
     zip_digest = digests.get(zip_name, '') if platform == 'windows' else ''
-    return {'version': best, 'page': data.get('html_url') or RELEASES_PAGE,
+    use_mirror = (repo or '').lower() == UPSTREAM_REPO.lower()
+    return {'version': best, 'page': data.get('html_url') or releases_page(repo),
+            'repo': repo,
             'download': asset.get('browser_download_url') or '', 'notes': body[:4000],
             'sections': parse_notes(body, platform), 'published': data.get('published_at') or '',
             'size': int(asset.get('size') or 0), 'digest': sha256(digest),
-            'name': asset['name'], 'mirror': MIRROR + asset['name'],
+            'name': asset['name'], 'mirror': (MIRROR + asset['name']) if use_mirror else '',
             'zip_digest': sha256(zip_digest),
-            'mirror_zip': MIRROR + zip_name if platform == 'windows' and zip_name in digests else ''}
+            'mirror_zip': (MIRROR + zip_name) if (use_mirror and platform == 'windows' and zip_name in digests) else ''}
 
 
 def _opener(proxy=''):
@@ -147,13 +241,25 @@ def _opener(proxy=''):
     return urllib.request.build_opener()
 
 
-def check(platform, current=APP_VERSION, timeout=10, proxy=''):
+def check(platform, current=APP_VERSION, timeout=10, proxy='', repo=None):
     """联网检查。有新版返回 dict（见 parse_release），没有返回 None；网络错误会抛异常，调用方自己决定要不要提示。"""
-    req = urllib.request.Request(_API, headers={'User-Agent': 'LinkDownloader-update-check',
-                                                'Accept': 'application/vnd.github+json'})
+    target = normalize_repo(repo) if repo is not None else REPO
+    if not target:
+        raise ValueError('未配置更新源仓库')
+    api = f'https://api.github.com/repos/{target}/releases/latest'
+    req = urllib.request.Request(api, headers={'User-Agent': 'LinkDownloader-update-check',
+                                               'Accept': 'application/vnd.github+json'})
     with _opener(proxy).open(req, timeout=timeout) as r:
         data = json.load(r)
-    return parse_release(data, platform, current)
+    return parse_release(data, platform, current, repo=target)
+
+
+def check_upstream(platform, current=APP_VERSION, timeout=10, proxy=''):
+    """只读检查上游原项目动态：去除下载/安装信息，确保不会覆盖当前二开版。"""
+    rel = check(platform, current=current, timeout=timeout, proxy=proxy, repo=UPSTREAM_REPO)
+    if rel:
+        rel.update(upstream_only=True, download='', digest='', mirror='', mirror_zip='')
+    return rel
 
 
 class BadPackage(RuntimeError):

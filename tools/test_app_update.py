@@ -584,5 +584,78 @@ class DownloadPackage(unittest.TestCase):
         self.assertEqual((os.listdir(self.dir.name), self.asked), ([], []))
 
 
+
+class DualRepoUpdateTest(unittest.TestCase):
+    def test_normalize_repo(self):
+        self.assertEqual(app_update.normalize_repo('alice/link-downloader-summary'), 'alice/link-downloader-summary')
+        self.assertEqual(app_update.normalize_repo('https://github.com/alice/link-downloader-summary.git'), 'alice/link-downloader-summary')
+        self.assertEqual(app_update.normalize_repo('https://github.com/alice/link-downloader-summary/'), 'alice/link-downloader-summary')
+        self.assertEqual(app_update.normalize_repo('git@github.com:alice/link-downloader-summary.git'), 'alice/link-downloader-summary')
+        self.assertEqual(app_update.normalize_repo('invalid'), '')
+        self.assertEqual(app_update.normalize_repo('https://example.com/alice/repo'), '')
+        self.assertEqual(app_update.normalize_repo('../evil/repo'), '')
+
+    def test_resolve_update_repo_priority_and_no_upstream_fallback(self):
+        with mock.patch.object(app_update, 'bundled_update_repo', return_value='bob/bundled'), \
+             mock.patch.object(app_update, 'git_origin_repo', return_value='carol/origin'):
+            self.assertEqual(app_update.resolve_update_repo('alice/configured'), 'alice/configured')
+            self.assertEqual(app_update.resolve_update_repo(''), 'bob/bundled')
+        with mock.patch.object(app_update, 'bundled_update_repo', return_value=''), \
+             mock.patch.object(app_update, 'git_origin_repo', return_value='carol/origin'):
+            self.assertEqual(app_update.resolve_update_repo(''), 'carol/origin')
+        with mock.patch.object(app_update, 'bundled_update_repo', return_value=''), \
+             mock.patch.object(app_update, 'git_origin_repo', return_value=''):
+            self.assertEqual(app_update.resolve_update_repo(''), '')
+
+    def test_parse_release_fork_suffix_and_mirror_isolation(self):
+        data = {
+            'html_url': 'https://github.com/alice/link-downloader-summary/releases/tag/v2.9.2-summary.1',
+            'published_at': '2026-12-23T06:00:00Z',
+            'body': '## 更新内容\n### 新功能\n- [电脑版] 支持仅文字稿下载',
+            'assets': [
+                {
+                    'name': 'LinkDownloader-2.9.2-summary.1-windows-setup.exe',
+                    'browser_download_url': 'https://example.com/setup.exe',
+                    'size': 12345,
+                    'digest': 'sha256:' + 'aa' * 32,
+                },
+                {
+                    'name': 'LinkDownloader-2.9.2-summary.1-windows.zip',
+                    'browser_download_url': 'https://example.com/portable.zip',
+                    'size': 23456,
+                    'digest': 'sha256:' + 'bb' * 32,
+                },
+            ],
+        }
+        fork_rel = app_update.parse_release(data, 'windows', '2.9.2', repo='alice/link-downloader-summary')
+        self.assertIsNotNone(fork_rel)
+        self.assertEqual(fork_rel['version'], '2.9.2-summary.1')
+        self.assertEqual(fork_rel['mirror'], '')
+        self.assertEqual(fork_rel['mirror_zip'], '')
+        self.assertIsNone(app_update.parse_release(data, 'windows', '2.9.2-summary.1', repo='alice/link-downloader-summary'))
+        self.assertIsNone(app_update.parse_release(data, 'windows', '2.9.3', repo='alice/link-downloader-summary'))
+        up_rel = app_update.parse_release(data, 'windows', '2.9.2', repo=app_update.UPSTREAM_REPO)
+        self.assertTrue(up_rel['mirror'].startswith(app_update.MIRROR))
+        self.assertTrue(up_rel['mirror_zip'].startswith(app_update.MIRROR))
+
+    def test_check_upstream_is_read_only(self):
+        fake = {
+            'version': '2.9.3',
+            'page': 'https://github.com/MoyerZhang-Claude/link-downloader/releases/tag/v2.9.3',
+            'download': 'https://example.com/up.exe',
+            'digest': 'cc' * 32,
+            'mirror': 'https://dl.moyerzhang.com/up.exe',
+            'mirror_zip': 'https://dl.moyerzhang.com/up.zip',
+        }
+        with mock.patch.object(app_update, 'check', return_value=fake) as m:
+            rel = app_update.check_upstream('windows', current='2.9.2')
+        m.assert_called_once_with('windows', current='2.9.2', timeout=10, proxy='', repo=app_update.UPSTREAM_REPO)
+        self.assertTrue(rel['upstream_only'])
+        self.assertEqual(rel['download'], '')
+        self.assertEqual(rel['digest'], '')
+        self.assertEqual(rel['mirror'], '')
+        self.assertEqual(rel['mirror_zip'], '')
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

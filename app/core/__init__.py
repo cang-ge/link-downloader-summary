@@ -188,6 +188,7 @@ gallery_options = _quality.gallery_options
 GIF_LIMIT = _quality.GIF_LIMIT
 gif_options = _quality.gif_options
 build_options = _quality.build_options
+pick_summary_option = _quality.pick_summary_option
 
 SUB_ZH = _subtitles.SUB_ZH
 SUB_NAMES = _subtitles.SUB_NAMES
@@ -202,6 +203,8 @@ _hls_srt = _subtitles._hls_srt
 fix_hls_subs = _subtitles.fix_hls_subs
 BURNED_MARK = _subtitles.BURNED_MARK
 has_danmaku = _subtitles.has_danmaku
+parse_subtitle_cues = _subtitles.parse_subtitle_cues
+format_transcript = _subtitles.format_transcript
 
 ParsedVideo = _parser.ParsedVideo
 needs_queue = _parser.needs_queue
@@ -254,8 +257,8 @@ __all__ = (
     'adopt_stray_cookie_files', 'ydl_opener', 'pick_fast_urls', 'page_fetch', 'new_ydl', 'tidy_live',
     'name_hls_audio', 'one_list', 'past_bot_check', 'extract', 'QualityOption', 'CODEC_PREFS', 'codec_family',
     'short_side', 'fmt_size', 'fmt_rate', 'pick_format', 'HDR_ONLY_MSG', 'hdr_only', 'GALLERY_TAG', 'is_gallery',
-    'gallery_summary', 'short_summary', 'gallery_options', 'GIF_LIMIT', 'gif_options', 'build_options', 'SUB_ZH',
-    'SUB_NAMES', 'sub_name', 'pick_subtitles', 'fix_hls_subs', 'BURNED_MARK', 'has_danmaku', 'ParsedVideo',
+    'gallery_summary', 'short_summary', 'gallery_options', 'GIF_LIMIT', 'gif_options', 'build_options', 'pick_summary_option', 'SUB_ZH',
+    'SUB_NAMES', 'sub_name', 'pick_subtitles', 'fix_hls_subs', 'BURNED_MARK', 'has_danmaku', 'parse_subtitle_cues', 'format_transcript', 'ParsedVideo',
     'needs_queue', 'Parser', 'QUEUED', 'RUNNING', 'MERGING', 'PAUSED', 'DONE', 'EXISTS', 'FAILED', 'CANCELED',
     'STATUS_TEXT', 'DownloadTask', 'gallery_items', 'picked_label', 'gallery_files', 'gallery_paths', 'IMAGE_EXTS',
     'VIDEO_EXTS', 'sniff_ext', 'existing_variant', 'fetch_file', 'LIVE_CUT', 'LIVE_REFUSED', 'DownloadManager',

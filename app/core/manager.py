@@ -3,6 +3,7 @@ import copy
 import glob
 import os
 import re
+import tempfile
 import threading
 import time
 import traceback
@@ -404,6 +405,8 @@ class DownloadManager:
         task.recorded, task.ended, task.began = 0.0, False, core._now_name()       # 中途重新解析、重试时名字不变，不会留下两份封面
         if task.option.kind == 'gallery':
             return self._download_gallery(task)
+        if task.option.kind == 'subtitle':
+            return self._download_subtitle(task)
         if not task.live:
             task.stage = '正在连接'         # 选下载节点、连服务器要一两秒到十几秒：别只显示一个 0%
         logger = core._Logger(self.log, f'[任务{task.id}] ', _stream_ids(task.option))
@@ -604,6 +607,151 @@ class DownloadManager:
             return canceled
 
     GALLERY_WORKERS = 4
+
+
+    @staticmethod
+    def _read_subtitle_text(path):
+        for enc in ('utf-8-sig', 'gb18030'):
+            try:
+                with open(path, 'r', encoding=enc) as f:
+                    return f.read()
+            except UnicodeDecodeError:
+                continue
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            return f.read()
+
+    @staticmethod
+    def _inline_subtitle_text(source, lang):
+        for bucket in ('subtitles', 'automatic_captions'):
+            tracks = (source.get(bucket) or {}).get(lang)
+            if not isinstance(tracks, list):
+                continue
+            for sub in tracks:
+                if isinstance(sub, dict) and isinstance(sub.get('data'), str) and sub['data'].strip():
+                    return sub['data']
+        return ''
+
+    def _download_subtitle(self, task):
+        """仅下载字幕并清洗为适合发给 Gemini 总结的 TXT 文字稿，不下载视频或音频。"""
+        s = self.get_settings()
+        info = task.video.info
+        logger = core._Logger(self.log, f'[任务{task.id}] ')
+        human, autos = core.pick_subtitles(info, s.sub_langs)
+        if not (human or autos):
+            self._fail_task(task, error='这个视频没有可用的字幕', error_raw='')
+            return
+        core.site_cookies_fresh(info.get('webpage_url') or task.video.url, self.log)
+        if not self._network_again(task):
+            self._stopped(task)
+            return
+        self._transition(task, core.RUNNING, stage='正在获取文字稿')
+        langs = human + autos
+        try:
+            base_opts = core.base_options(s, logger)
+            outtmpl = self._outtmpl(task, s)
+            os.makedirs(task.out_dir, exist_ok=True)
+            with core.new_ydl({**base_opts, 'outtmpl': {'default': outtmpl}}) as ydl:
+                target_template = ydl.prepare_filename({**info, 'ext': 'txt'})
+            base = os.path.splitext(target_template)[0]
+            parent = os.path.dirname(base) or task.out_dir
+            os.makedirs(parent, exist_ok=True)
+            task._expected_name = base + '.txt'
+
+            collected = []
+            with tempfile.TemporaryDirectory(dir=parent, prefix='.vd_sub_') as tmp_dir:
+                opts = dict(base_opts)
+                opts.update({
+                    'vd_cancel_http': lambda: bool(task._stop),
+                    'socket_timeout': 15,
+                    'retries': 2,
+                    'fragment_retries': 2,
+                    'skip_download': True,
+                    'writesubtitles': True,
+                    'writeautomaticsub': bool(autos),
+                    'subtitleslangs': langs,
+                    'subtitlesformat': 'srt/vtt/best',
+                    'ignoreerrors': True,
+                    'overwrites': True,
+                    'outtmpl': {'default': os.path.join(tmp_dir, 'sub').replace('%', '%%') + '.%(ext)s'},
+                })
+                with core.new_ydl(opts) as ydl:
+                    source = core.fix_hls_subs(ydl, info, human, task.option)
+                    result = ydl.process_ie_result(copy.deepcopy(source), download=True) or {}
+                if task._stop:
+                    self._stopped(task)
+                    return
+                req_subs = {}
+                for item in [result, *(result.get('requested_downloads') or [])]:
+                    if isinstance(item, dict):
+                        for lang, sub in (item.get('requested_subtitles') or {}).items():
+                            if isinstance(sub, dict) and sub.get('filepath'):
+                                req_subs.setdefault(lang, sub['filepath'])
+                for lang in langs:
+                    raw = ''
+                    fp = req_subs.get(lang)
+                    if fp and os.path.isfile(fp):
+                        raw = self._read_subtitle_text(fp)
+                    else:
+                        matches = sorted(glob.glob(os.path.join(tmp_dir, f'sub.{glob.escape(lang)}.*')))
+                        file_match = next((p for p in matches if os.path.isfile(p)), '')
+                        if file_match:
+                            raw = self._read_subtitle_text(file_match)
+                        else:
+                            raw = self._inline_subtitle_text(source, lang)
+                    if raw.strip():
+                        collected.append((lang, raw))
+            if task._stop:
+                self._stopped(task)
+                return
+            if not collected:
+                self._fail_task(task, error='文字稿下载失败，请检查网络或登录后重试', error_raw='')
+                return
+            dests = [f'{base}.txt'] if len(collected) == 1 else [f'{base}.{lang}.txt' for lang, _ in collected]
+            if not task.overwrite and all(os.path.isfile(p) for p in dests):
+                task.filepath = dests[0]
+                for extra_path in dests[1:]:
+                    task.attachments[extra_path] = 'subtitle'
+                task.extras = [lang for lang, _ in collected]
+                self._finish(task, exists=True)
+                return
+            written = []
+            url = info.get('webpage_url') or task.video.url
+            duration = task.video.duration or info.get('duration') or 0
+            for (lang, raw), dest in zip(collected, dests):
+                cleaned = core.format_transcript(
+                    raw,
+                    title=task.video.title,
+                    uploader=task.video.uploader,
+                    url=url,
+                    duration=duration,
+                    lang_label=core.sub_name(lang, lang in autos),
+                )
+                tmp_out = dest + '.part'
+                try:
+                    with open(tmp_out, 'w', encoding='utf-8', newline='\n') as f:
+                        f.write(cleaned)
+                    os.replace(tmp_out, dest)
+                finally:
+                    if os.path.exists(tmp_out):
+                        try:
+                            os.remove(tmp_out)
+                        except OSError:
+                            pass
+                task.files.finished(dest, changed=True)
+                written.append(dest)
+            task.filepath = written[0]
+            for extra_path in written[1:]:
+                task.attachments[extra_path] = 'subtitle'
+            task.extras = [lang for lang, _ in collected]
+            names = '、'.join(core.sub_name(lang, lang in autos) for lang, _ in collected)
+            self.log('info', f'[任务{task.id}] 已保存文字稿：{names} → {os.path.basename(written[0])}')
+            self._finish(task, exists=False)
+        except Exception as exc:  # noqa: BLE001
+            if task._stop:
+                self._stopped(task)
+                return
+            hint, raw = core.friendly_error(exc, task.video.url)
+            self._fail_task(task, error=hint, error_raw=raw, trace=traceback.format_exc())
 
     def _download_gallery(self, task):
         """图文：几张图同时下（不经过 yt-dlp 的格式选择），存进以标题命名的文件夹（只有一张图时直接存成一个文件）。

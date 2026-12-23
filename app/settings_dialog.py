@@ -165,6 +165,7 @@ class SettingsPanel(ui.Overlay):
         self._sig.progress.connect(lambda p: self.update_btn.setText(f'下载中 {p * 100:.0f}%'))
         self._sig.done.connect(self._frozen_update_done)
         self._sig.app_done.connect(self._app_check_done)
+        self._sig.upstream_done.connect(self._upstream_check_done)
         self._sig.deno_progress.connect(lambda p: self.deno_btn.setText(f'下载中 {p * 100:.0f}%'))
         self._sig.deno_done.connect(self._deno_done)
         ui.tip_signals.changed.connect(self._tips_changed)
@@ -187,6 +188,8 @@ class SettingsPanel(ui.Overlay):
         self.refresh_sites(check=False)
         self._refresh_cookie_hint()
         self._refresh_core_version()
+        self._refresh_update_source()
+        self.refresh_upstream_status()
         self.show_page(page or next(k for k, w in self.pages.items() if w is self.stack.currentWidget()))
         self.open()
 
@@ -1203,12 +1206,33 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, f'QQ 交流群 {help_guide.QQ_GROUP}', '和其他用户、作者一起交流；遇到问题也可以在群里问',
                   _btn('复制群号', lambda: copy_qq(self.win.notify)), tip=False)
         self._row(lay, '新手帮助', '每个功能怎么用、常见问题', _btn('打开', lambda: self.show_page('help')))
+        from . import app_update
         self._section(lay, '软件更新')
         self.app_check_btn = _btn('检查更新', self._check_app)
-        self.app_update_row = self._row(lay, f'当前版本 {APP_VERSION}', '新版本发布在 GitHub。用安装包装的可以在软件里直接下载并安装；'
+        self.app_update_row = self._row(lay, f'当前版本 {APP_VERSION}', '新版本从你配置的 GitHub 更新源仓库获取。用安装包装的可以在软件里直接下载并安装；'
                                         '免安装版下载新的压缩包，解压成一个新的文件夹来用。设置和历史记录都会保留',
                                         self.app_check_btn)
-        self._row(lay, '启动时检查软件新版本', '有新版本时在侧边栏左下角提示，可以选择跳过某个版本', self._toggle('check_app_update'))
+        self.update_repo_edit = QLineEdit(self.s.update_repo)
+        self.update_repo_edit.setPlaceholderText(f'如：你的用户名/{app_update.SUGGESTED_FORK_NAME}')
+        self.update_repo_edit.setFixedWidth(260)
+        self.update_repo_edit.editingFinished.connect(self._save_update_repo)
+        self.update_repo_row = self._row(
+            lay, '更新源仓库',
+            f'填你的 GitHub 仓库（owner/repo，推荐命名为 {app_update.SUGGESTED_FORK_NAME}）；留空时自动读取打包内置仓库，仅从该仓库下载安装',
+            self.update_repo_edit,
+        )
+        self._row(lay, '启动时检查软件新版本', '有自建仓库新版本时在侧边栏左下角提示；上游新版本仅在本页标出，不会覆盖当前二开版', self._toggle('check_app_update'))
+        up_box = QHBoxLayout()
+        up_box.setSpacing(6)
+        self.upstream_check_btn = _btn('检查上游', self._check_upstream)
+        self.upstream_open_btn = _btn('查看上游更新', self._open_upstream_releases)
+        up_box.addWidget(self.upstream_check_btn)
+        up_box.addWidget(self.upstream_open_btn)
+        self.upstream_row = self._row(
+            lay, '上游原项目动态',
+            f'追踪原项目 {app_update.UPSTREAM_REPO} 的发布动态（只读查看，不会覆盖当前二开版）',
+            up_box,
+        )
         self._section(lay, '数据')
         box = QHBoxLayout()
         box.setSpacing(6)
@@ -1219,10 +1243,65 @@ class SettingsPanel(ui.Overlay):
         h = QHBoxLayout()
         h.setSpacing(8)
         from .gui import GITHUB_URL
-        h.addWidget(_btn('GitHub 项目主页', lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)), 'primary'))
+        h.addWidget(_btn('上游项目主页', lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)), 'primary'))
+        self.my_repo_btn = _btn('我的仓库主页', self._open_my_repo)
+        h.addWidget(self.my_repo_btn)
         h.addWidget(_btn('打开程序文件夹', lambda: os.startfile(ROOT)))
+        self._refresh_update_source()
+        self.refresh_upstream_status()
         h.addStretch(1)
         lay.addLayout(h)
+
+    def _save_update_repo(self):
+        from . import app_update
+        raw = self.update_repo_edit.text().strip()
+        norm = app_update.normalize_repo(raw)
+        if raw and not norm:
+            self.update_repo_row.set_status('格式不对，请填 owner/repo 或 GitHub 仓库地址', error=True)
+            return
+        if self.s.update_repo != norm:
+            self.s.update_repo = norm
+            self._app_rel = None
+            self.app_check_btn.setText('检查更新')
+            self.win.setting_changed('update_repo')
+        self.update_repo_edit.setText(norm)
+        self._refresh_update_source()
+
+    def _refresh_update_source(self):
+        from . import app_update
+        if not hasattr(self, 'update_repo_row'):
+            return
+        repo = app_update.resolve_update_repo(self.s.update_repo)
+        if repo:
+            self.update_repo_row.set_status(f'当前生效：{repo}')
+        else:
+            self.update_repo_row.set_status('当前未配置（不会从上游自动安装覆盖）')
+        if hasattr(self, 'my_repo_btn'):
+            self.my_repo_btn.setVisible(bool(repo))
+
+    def refresh_upstream_status(self):
+        if not hasattr(self, 'upstream_row'):
+            return
+        rel = getattr(self, '_upstream_rel', None) or getattr(self.win, '_upstream_rel', None)
+        self._upstream_rel = rel
+        if rel:
+            self.upstream_row.title.setText(f'上游有新版本 {rel["version"]}（当前基线 {APP_VERSION}）')
+            self.upstream_row.set_status('仅查看上游更新内容，不会覆盖当前二开版')
+            self.upstream_check_btn.setText('查看更新内容')
+        else:
+            self.upstream_row.title.setText('上游原项目动态')
+            self.upstream_check_btn.setText('检查上游')
+
+    def _open_upstream_releases(self):
+        from . import app_update
+        rel = getattr(self, '_upstream_rel', None) or getattr(self.win, '_upstream_rel', None)
+        QDesktopServices.openUrl(QUrl((rel or {}).get('page') or app_update.UPSTREAM_RELEASES_PAGE))
+
+    def _open_my_repo(self):
+        from . import app_update
+        url = app_update.repo_url(app_update.resolve_update_repo(self.s.update_repo))
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
 
     def _check_app(self):
         from . import app_update
@@ -1230,17 +1309,56 @@ class SettingsPanel(ui.Overlay):
         if self._app_rel:           # 已经查到新版：按钮变成「查看更新」
             self.win.show_update(self._app_rel)
             return
+        repo = app_update.resolve_update_repo(self.s.update_repo)
+        if not repo:
+            self.app_update_row.set_status(
+                f'请先在下方填写你的 GitHub 更新源仓库（例如 你的用户名/{app_update.SUGGESTED_FORK_NAME}），或通过 GitHub Actions 打包自动注入',
+                error=True,
+            )
+            return
         self.app_check_btn.setEnabled(False)
         self.app_check_btn.setText('检查中…')
-        self.app_update_row.set_status('')
+        self.app_update_row.set_status(f'正在检查 {repo}…')
         proxy = (self.s.proxy or '').strip()
 
         def work():
             try:
-                self._sig.app_done.emit(app_update.check('windows', proxy=proxy), '')
+                self._sig.app_done.emit(app_update.check('windows', proxy=proxy, repo=repo), '')
             except Exception as e:  # noqa: BLE001
                 self._sig.app_done.emit(None, str(e))
         threading.Thread(target=work, daemon=True).start()
+
+    def _check_upstream(self):
+        from . import app_update
+        rel = getattr(self, '_upstream_rel', None) or getattr(self.win, '_upstream_rel', None)
+        if rel:
+            self._upstream_rel = rel
+            self.win.show_upstream_update(rel)
+            return
+        self.upstream_check_btn.setEnabled(False)
+        self.upstream_check_btn.setText('检查中…')
+        self.upstream_row.set_status('')
+        proxy = (self.s.proxy or '').strip()
+
+        def work():
+            try:
+                self._sig.upstream_done.emit(app_update.check_upstream('windows', proxy=proxy), '')
+            except Exception as e:  # noqa: BLE001
+                self._sig.upstream_done.emit(None, str(e))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _upstream_check_done(self, rel, error):
+        self.upstream_check_btn.setEnabled(True)
+        if error:
+            self.upstream_check_btn.setText('检查上游')
+            self.upstream_row.set_status(f'检查上游失败：{error}（GitHub 在国内有时连不上，可以稍后再试或开代理）', error=True)
+        elif rel:
+            self._upstream_rel = self.win._upstream_rel = rel
+            self.refresh_upstream_status()
+            self.win.show_upstream_update(rel)
+        else:
+            self.upstream_check_btn.setText('检查上游')
+            self.upstream_row.title.setText(f'上游原项目动态 · 已同步到最新基线 {APP_VERSION}')
 
     def _app_check_done(self, rel, error):
         self.app_check_btn.setEnabled(True)
@@ -1287,5 +1405,6 @@ class _UpdateSignals(QObject):
     progress = Signal(float)
     done = Signal(bool, str, str, bool, str)
     app_done = Signal(object, str)         # 软件新版本检查：(新版本信息或 None, 错误)
+    upstream_done = Signal(object, str)    # 上游原项目动态检查：(新版本信息或 None, 错误)
     deno_progress = Signal(float)
     deno_done = Signal(str, str)           # YouTube 组件：(结果, 错误)

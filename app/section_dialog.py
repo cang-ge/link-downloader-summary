@@ -72,6 +72,8 @@ class SectionDialog(QDialog):
         form.addRow('结束时间', self.end)
         self.quality = Combo()
         for opt in video.options:
+            if opt.kind == 'subtitle':
+                continue
             self.quality.addItem(opt.label, opt)
         form.addRow('清晰度', self.quality)
         v.addLayout(form)

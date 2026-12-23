@@ -27,7 +27,8 @@ PRESETS = [('pick', '逐个选择', None, '每个视频默认最高画质，可�
            ('best', '全部最高画质', 'best', ''), ('1080', '全部 1080p', 1080, '没有时取更低一档'),
            ('720', '全部 720p', 720, ''), ('480', '全部 480p', 480, ''), ('360', '全部 360p', 360, ''),
            ('audio', '全部仅音频', 'audio', '只列出音频：无损、杜比全景声、Opus、AAC…，默认选音质最好的'),
-           ('mp3', '全部转为 MP3', 'mp3', '只列出音频，默认选转为 MP3')]
+           ('mp3', '全部转为 MP3', 'mp3', '只列出音频，默认选转为 MP3'),
+           ('summary', '总结素材（字幕/音频）', 'summary', '有字幕只下文字稿（TXT），无字幕自动选轻量音频，方便发给 Gemini 总结')]
 AUDIO_PRESETS = ('audio', 'mp3')
 PRESET_BY_KEY = {k: (name, val, tip) for k, name, val, tip in PRESETS}
 
@@ -1110,6 +1111,8 @@ class ResultsPage:
         idx = 0
         if opts and opts[0].convert == 'gif':         # X 的动图：默认就是存成 GIF，和清晰度预设无关
             pass
+        elif preset == 'summary':
+            idx = core.pick_summary_option(opts)
         elif preset == 'mp3':
             idx = next((i for i, o in enumerate(opts) if o.convert == 'mp3'), 0)
         elif preset == 'audio':
@@ -1166,12 +1169,14 @@ class ResultsPage:
             if again is None:
                 return False
             overwrite = again
-        task = core.DownloadTask(row.video, option, self.settings.download_dir, save_cover=self.settings.save_cover)
+        is_sub = option.kind == 'subtitle'
+        task = core.DownloadTask(row.video, option, self.settings.download_dir,
+                                 save_cover=False if is_sub else self.settings.save_cover)
         task.cloud = self.cloud_wanted()
         task.cloud_account = self.cloud_account() if task.cloud else ''
         task.overwrite = overwrite
-        task.save_subs = self.settings.save_subs
-        task.save_danmaku = self.settings.save_danmaku
+        task.save_subs = False if is_sub else self.settings.save_subs
+        task.save_danmaku = False if is_sub else self.settings.save_danmaku
         task.pick = pick
         self.task_row[task.id] = token
         self.manager.add(task)

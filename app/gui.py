@@ -87,6 +87,7 @@ class Bridge(QObject):
     parse_status = Signal(int, str)      # 解析前的准备工作（如下载 YouTube 组件）显示在卡片上
     ui_call = Signal(object)             # 后台线程干完活，把一个函数交回界面线程执行
     app_update = Signal(object)
+    upstream_update = Signal(object)
 
 
 def _page_fetch(url, marks):
@@ -214,7 +215,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._core_updating = False
         self._restart_pending = False
         self._force_quit = False         # 退出时不再问「还有任务没下完」（安装新版本前已经问过了）
-        self._app_rel = None             # 查到的软件新版本（app_update.parse_release 的结果）
+        self._app_rel = None             # 查到的自建仓库新版本（app_update.parse_release 的结果）
+        self._upstream_rel = None        # 查到的上游原项目新版本（只读，仅在「设置 → 关于」提示）
         self.settings = Settings.load()
         ui.set_tips(self.settings.show_tips)
         browser.prefer(self.settings.login_browser)
@@ -284,6 +286,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.bridge.ui_call.connect(lambda fn: fn())
         runtime_update.log = self.bridge.log.emit
         self.bridge.app_update.connect(self._on_app_update)
+        self.bridge.upstream_update.connect(self._on_upstream_update)
 
         self.setWindowTitle(APP_NAME)          # 只显示在任务栏；窗口顶部没有系统标题栏（见 titlebar.py）
         self.setMinimumSize(980, 640)
@@ -802,6 +805,20 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.task_row.pop(task.id, None)
             self.tasks_empty.setVisible(not (self.task_views or self.pan_views))
 
+    def _copy_transcript(self, task, path=None):
+        target = path or task.filepath
+        if not target or not os.path.isfile(target):
+            self.notify('文字稿文件不存在（可能已被移动或删除）', 'error')
+            return
+        try:
+            with open(target, 'r', encoding='utf-8') as f:
+                text = f.read()
+        except OSError as e:
+            self.notify(f'读取文字稿失败：{e}', 'error')
+            return
+        QGuiApplication.clipboard().setText(text)
+        self.notify(f'已复制文字稿（约 {len(text)} 字），可直接粘贴给 Gemini', 'ok')
+
     def _open_file(self, task):
         # 有弹幕版时优先打开弹幕版（弹幕流畅，任何播放器都能看）
         path = task.burned_path if task.burned_path and os.path.exists(task.burned_path) else task.filepath
@@ -971,6 +988,12 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
         if task.status in (core.DONE, core.EXISTS):
             m.addAction(ic('play_circle'), '打开文件', lambda: self._open_file(task))
+            if task.option.kind == 'subtitle':
+                m.addAction(ic('copy'), '复制文字稿', lambda: self._copy_transcript(task))
+                for extra_path in task.attachments:
+                    if extra_path != task.filepath and extra_path.endswith('.txt'):
+                        m.addAction(ic('copy'), f'复制文字稿（{os.path.basename(extra_path)}）',
+                                    lambda p=extra_path: self._copy_transcript(task, p))
             if task.burned_path and os.path.exists(task.burned_path) and task.filepath and task.filepath != task.burned_path:
                 m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: os.startfile(task.filepath))
         m.addAction(ic('folder'), '打开所在文件夹',
@@ -1023,14 +1046,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.chip_hdr.setChecked(s.show_hdr)
             self.chip_hdr.blockSignals(False)
             self.chip_hdr.update()
-        if key in ('codec_preference', 'show_hdr'):
+        if key in ('codec_preference', 'show_hdr', 'sub_langs'):
             for row in self.rows.values():
                 if row.state == 'ok':
-                    row.video.options = core.build_options(row.video.info, s.codec_preference, hdr=s.show_hdr)
-                    self._render_result(row)
-        elif key == 'sub_langs':
-            for row in self.rows.values():
-                if row.state == 'ok':
+                    row.video.options = core.build_options(row.video.info, s.codec_preference, hdr=s.show_hdr, sub_langs=s.sub_langs)
                     self._render_result(row)
         elif key in ('save_cover', 'save_danmaku', 'save_subs') or (key == 'cloud_upload' and self.chip_cloud):
             chip = {'save_cover': self.chip_cover, 'save_danmaku': self.chip_dm, 'save_subs': self.chip_sub,

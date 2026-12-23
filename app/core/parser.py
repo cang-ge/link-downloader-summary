@@ -188,6 +188,6 @@ class Parser:
             platform=core.platform_name(info),
             duration=info.get('duration') or 0,
             uploader=info.get('uploader') or info.get('channel') or '',
-            options=core.build_options(info, settings.codec_preference, hdr=settings.show_hdr),
+            options=core.build_options(info, settings.codec_preference, hdr=settings.show_hdr, sub_langs=settings.sub_langs),
             locked=locked,
         )

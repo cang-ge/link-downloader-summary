@@ -265,7 +265,7 @@ def gif_options(info):
                       format=fid, kind='video', res=res, size=size, streams=streams)]
 
 
-def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
+def build_options(info, codec_pref='compat', merge_audio=None, hdr=True, sub_langs=None):
     """merge_audio：限制哪些音轨可以和视频合并（手机版：MP4 只能配 AAC）；所有音轨仍会列在「仅音频」里。
     hdr=False：不列 HDR / 杜比视界版本（设置里关掉「解析 HDR 版本」）。"""
     if info.get('vd_gallery'):
@@ -445,6 +445,58 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True):
             options.append(QualityOption(label='仅音频 · 转为 MP3', tag='MP3', format=src.get('format_id') or 'best',
                                          kind='audio', size=sz, streams=[(src.get('format_id'), sz)],
                                          convert='mp3'))
+    if sub_langs and not is_gallery(info) and not info.get('vd_gif') and not info.get('is_live'):
+        from . import subtitles
+        human, autos = subtitles.pick_subtitles(info, sub_langs)
+        if human or autos:
+            names = [subtitles.sub_name(x) for x in human] + [subtitles.sub_name(x, True) for x in autos]
+            lang_text = '/'.join(names[:3]) + f' 等{len(names)}种' if len(names) > 3 else '/'.join(names)
+            options.append(QualityOption(
+                label=f'仅文字稿 · {lang_text} · TXT',
+                tag='文字稿',
+                format='subtitle',
+                kind='subtitle',
+                res=0,
+                size=0,
+                streams=[],
+                convert='txt',
+            ))
     if not options:
         options.append(QualityOption(label='默认', tag='默认', format='best', kind='video'))
     return options
+
+_HEAVY_AUDIO_MARKS = ('FLAC', 'ALAC', '无损', '杜比', 'DOLBY')
+
+
+def _is_heavy_audio(option):
+    if option.convert == 'flac':
+        return True
+    hay = f'{option.label} {option.tag}'.upper()
+    return any(mark in hay for mark in _HEAVY_AUDIO_MARKS)
+
+
+def pick_summary_option(options):
+    """「总结素材」智能选档：有文字稿优先选文字稿；无字幕时跳过无损/杜比，选小体积兼容音频。"""
+    sub_idx = next((i for i, o in enumerate(options) if o.kind == 'subtitle'), None)
+    if sub_idx is not None:
+        return sub_idx
+    audios = [(i, o) for i, o in enumerate(options) if o.kind == 'audio']
+    if not audios:
+        return 0
+    compact = [(i, o) for i, o in audios if not _is_heavy_audio(o)] or audios
+    direct = [(i, o) for i, o in compact if not o.convert]
+    if direct:
+        def key(item):
+            opt = item[1]
+            label_up = opt.label.upper()
+            compat = 0 if any(k in label_up for k in ('AAC', 'M4A', 'MP3')) else 1
+            return (compat, 0 if opt.size else 1, opt.size or 0)
+        return min(direct, key=key)[0]
+    m4a = next((i for i, o in compact if o.convert == 'm4a'), None)
+    if m4a is not None:
+        return m4a
+    mp3 = next((i for i, o in compact if o.convert == 'mp3'), None)
+    if mp3 is not None:
+        return mp3
+    return compact[0][0]
+

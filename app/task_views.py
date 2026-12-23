@@ -24,6 +24,9 @@ class TaskView(Card):
         self.win, self.task, self.compact = win, task, compact
         self.state = None
         self._seen = {}             # 上次显示的内容：没变的部分刷新时不碰
+        self.b_copy = IconButton('copy', '复制文字稿（粘贴给 Gemini）', size=30, icon_size=17)
+        self.b_copy.clicked.connect(lambda: win._copy_transcript(self.task))
+        self.b_copy.hide()
         self.b1 = IconButton('pause', '暂停', size=30, icon_size=17)
         self.b2 = IconButton('x', '取消', size=30, icon_size=17)
         self.b3 = IconButton('folder', '打开所在文件夹', size=30, icon_size=17)
@@ -41,7 +44,7 @@ class TaskView(Card):
         self.cover = None
         btns = QHBoxLayout()
         btns.setSpacing(2)
-        for b in (self.b1, self.b2, self.b3):
+        for b in (self.b_copy, self.b1, self.b2, self.b3):
             btns.addWidget(b)
         if compact:
             v = QVBoxLayout(self)
@@ -234,10 +237,15 @@ class TaskView(Card):
             self._line.setStretchFactor(self.status, 1 if failed else 0)
 
         done = s in (core.DONE, core.EXISTS)
+        is_sub_done = task.option.kind == 'subtitle' and done
+        if changed('b_copy', is_sub_done):
+            self.b_copy.setVisible(is_sub_done)
         b1 = {core.QUEUED: ('pause', '暂停'), core.RUNNING: ('pause', '暂停'), core.PAUSED: ('play', '继续'),
               core.FAILED: ('refresh', '重试'), core.CANCELED: ('refresh', '重试'),
               core.DONE: ('play_circle', '打开文件'), core.EXISTS: ('play_circle', '打开文件')}.get(s, ('pause', '暂停'))
-        if rec:
+        if is_sub_done:
+            b1 = ('file_text', '打开文字稿')
+        elif rec:
             b1 = ('stop', '结束录制（录到的存成 MP4）')
         elif task.live and s in (core.PAUSED, core.FAILED, core.CANCELED):
             b1 = ('record', '开始录' if s == core.PAUSED else '重新录')

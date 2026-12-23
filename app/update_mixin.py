@@ -163,30 +163,55 @@ class UpdateMixin:
                         'ok')
 
     def _check_app_update(self, clean=True):
-        """启动时（软件一直开着时每 12 小时）在后台看一下 GitHub 上有没有软件新版本；失败不打扰。
-        查到了也不弹窗：只在侧边栏左下角出现一条「新版本 x.y.z · 查看」，点开才显示更新窗口。
+        """启动时（软件一直开着时每 12 小时）在后台检查自建仓库新版本与上游原项目动态；失败不打扰。
+        自建仓库新版本会在侧边栏左下角提示；上游新版本只在「设置 → 关于」里标出，不会覆盖当前二开版。
         clean：顺便删掉用不上的旧安装包（只在启动时做：开着的软件可能正在下载新安装包）。"""
         from . import app_update, update_ui
         proxy = (self.settings.proxy or '').strip()
+        configured_repo = (self.settings.update_repo or '').strip()
         self._app_checked = time.time()
 
         def work():
             if clean:
                 update_ui.clean_downloads()
+            fork_repo = app_update.resolve_update_repo(configured_repo)
+            if fork_repo:
+                try:
+                    rel = app_update.check('windows', proxy=proxy, repo=fork_repo)
+                    if rel and rel['version'] != self.settings.skip_app_version:
+                        self.bridge.log.emit('info', f'软件有新版本 {rel["version"]}（当前 {APP_VERSION}，来源 {fork_repo}）')
+                        self.bridge.app_update.emit(rel)
+                except Exception as e:  # noqa: BLE001
+                    self.bridge.log.emit('info', f'检查自建仓库新版本失败：{e}')
             try:
-                rel = app_update.check('windows', proxy=proxy)
+                up_rel = app_update.check_upstream('windows', proxy=proxy)
+                if up_rel:
+                    self.bridge.log.emit('info', f'上游原项目有新版本 {up_rel["version"]}（当前基线 {APP_VERSION}，可在设置 → 关于查看）')
+                    self.bridge.upstream_update.emit(up_rel)
             except Exception as e:  # noqa: BLE001
-                self.bridge.log.emit('info', f'检查软件新版本失败：{e}')
-                return
-            if rel and rel['version'] != self.settings.skip_app_version:
-                self.bridge.log.emit('info', f'软件有新版本 {rel["version"]}（当前 {APP_VERSION}）')
-                self.bridge.app_update.emit(rel)
+                self.bridge.log.emit('info', f'检查上游原项目动态失败：{e}')
         threading.Thread(target=work, daemon=True).start()
 
     def _on_app_update(self, rel):
         self._app_rel = rel
         self.update_hint.set_version(rel['version'])
         self.update_hint.setVisible(True)
+
+    def _on_upstream_update(self, rel):
+        self._upstream_rel = rel
+        if self.settings_panel is not None:
+            self.settings_panel.refresh_upstream_status()
+
+    def show_upstream_update(self, rel=None):
+        """只读打开上游原项目的新版本说明（不会下载或覆盖当前二开版）。"""
+        from . import update_ui
+        rel = rel or self._upstream_rel
+        if not rel:
+            return
+        if self.settings_panel is not None and self.settings_panel.isVisible():
+            self.settings_panel.close_panel()
+        dlg = update_ui.UpdateDialog(self.centralWidget(), rel, (self.settings.proxy or '').strip(), upstream_only=True)
+        dlg.exec()
 
     def show_update(self, rel=None):
         """打开更新窗口（点侧边栏的小条，或者在「设置 → 关于」里检查到新版本后点「查看更新」）。"""
