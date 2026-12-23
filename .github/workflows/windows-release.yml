@@ -110,7 +110,7 @@ jobs:
             $ver = $env:INPUT_VERSION.Trim()
             $tag = if ($ver -match '^[vV]') { $ver } else { "v$ver" }
           } else {
-            $ver = python -c "import re; print(re.search(r\"APP_VERSION\s*=\s*'([^']+)'\", open('app/__init__.py', encoding='utf-8').read()).group(1))"
+            $ver = python -X utf8 -c 'import sys; sys.path.insert(0, "tools"); from make_portable_zip import version; print(version())'
             $ver = $ver.Trim()
             $tag = "v$ver"
           }
@@ -133,9 +133,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $assets = @(Get-ChildItem -Path 'dist/release/installer' -File | Select-Object -ExpandProperty FullName)
+          if (-not $assets.Count) {
+            throw 'dist/release/installer 目录下没有找到打包产物'
+          }
           gh release view "$env:RELEASE_TAG" *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload "$env:RELEASE_TAG" dist/release/installer/* --clobber
+            gh release upload "$env:RELEASE_TAG" @assets --clobber
           } else {
-            gh release create "$env:RELEASE_TAG" dist/release/installer/* --title "LinkDownloader $env:RELEASE_TAG (Windows)" --generate-notes
+            gh release create "$env:RELEASE_TAG" @assets --title "LinkDownloader $env:RELEASE_TAG (Windows)" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release 失败，退出码 $LASTEXITCODE"
           }
