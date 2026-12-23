@@ -14,30 +14,101 @@ from app.config import Settings
 
 
 class TranscriptFormatTest(unittest.TestCase):
-    def test_srt_with_metadata_header(self):
+    def test_markdown_header_and_list_structure(self):
         srt = (
             '1\n00:00:01,000 --> 00:00:03,000\n大家好\n\n'
-            '2\n00:00:03,500 --> 00:00:06,000\n今天聊 Gemini 视频总结\n\n'
+            '2\n00:00:03,200 --> 00:00:06,000\n今天聊 AI 视频总结\n\n'
             '3\n00:00:35,000 --> 00:00:38,000\n第二段开始\n'
         )
         out = core.format_transcript(
             srt,
             title='测试视频',
             uploader='UP主',
-            url='https://example.com/v/1',
+            url='https://www.bilibili.com/video/BV1x4mfz1EjF/?spm_id_from=333.337&vd_source=abc123',
             duration=3661,
             lang_label='简中',
+            description='第一行简介\n第二行简介',
         )
-        self.assertIn('标题：测试视频', out)
-        self.assertIn('作者：UP主', out)
-        self.assertIn('时长：1:01:01', out)
-        self.assertIn('语言：简中', out)
-        self.assertIn('链接：https://example.com/v/1', out)
-        self.assertIn('---', out)
-        self.assertIn('[00:01] 大家好今天聊 Gemini 视频总结', out)
-        self.assertIn('[00:35] 第二段开始', out)
+        self.assertIn('# 测试视频', out)
+        self.assertIn('- **作者**：UP主', out)
+        self.assertIn('- **时长**：1:01:01', out)
+        self.assertIn('- **字幕**：简中', out)
+        self.assertIn('- **链接**：https://www.bilibili.com/video/BV1x4mfz1EjF/', out)
+        self.assertNotIn('spm_id_from', out)
+        self.assertNotIn('vd_source', out)
+        self.assertIn('> **简介**：第一行简介\n> 第二行简介', out)
+        self.assertIn('\n---\n', out)
+        self.assertIn('### 00:01\n\n- 大家好\n- 今天聊 AI 视频总结', out)
+        self.assertIn('### 00:35\n\n- 第二段开始', out)
         self.assertNotIn('-->', out)
         self.assertTrue(out.endswith('\n'))
+
+    def test_clean_video_url(self):
+        self.assertEqual(
+            core.clean_video_url(
+                'https://www.bilibili.com/video/BV1x4mfz1EjF/?spm_id_from=333.337.top_right_bar_window_history.content.click&vd_source=9fe840d11ab76336917a00f24b653c27'
+            ),
+            'https://www.bilibili.com/video/BV1x4mfz1EjF/',
+        )
+        self.assertEqual(
+            core.clean_video_url('https://www.bilibili.com/video/BV1x4mfz1EjF/?p=2&spm_id_from=333.788&vd_source=abc'),
+            'https://www.bilibili.com/video/BV1x4mfz1EjF/?p=2',
+        )
+        self.assertEqual(
+            core.clean_video_url('https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=xyz&feature=youtu.be&t=42'),
+            'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42',
+        )
+        self.assertEqual(core.clean_video_url('  not-a-url  '), 'not-a-url')
+
+    def test_description_cleaning_and_truncation(self):
+        srt = '1\n00:00:01,000 --> 00:00:02,000\n正文\n'
+        for empty_desc in ('', '   ', '-', '—', '--', '无', '暂无简介', '测试标题！'):
+            out = core.format_transcript(srt, title='测试标题', description=empty_desc)
+            self.assertNotIn('> **简介**', out, msg=f'should skip {empty_desc!r}')
+
+        long_lines = [f'第{i}行 ' + ('甲' * 100) for i in range(1, 9)]
+        out = core.format_transcript(srt, title='长简介', description='\n'.join(long_lines))
+        self.assertIn('> **简介**：', out)
+        self.assertIn('…', out)
+        quote_lines = [ln for ln in out.splitlines() if ln.startswith('>')]
+        self.assertLessEqual(len(quote_lines), 6)
+
+    def test_pause_aware_section_splitting(self):
+        # 1) 自然停顿 >= 1.2s 且已累积 >= 4 条时切节
+        srt_pause = (
+            '1\n00:00:00,000 --> 00:00:02,000\n第一句\n\n'
+            '2\n00:00:02,100 --> 00:00:04,000\n第二句\n\n'
+            '3\n00:00:04,100 --> 00:00:06,000\n第三句\n\n'
+            '4\n00:00:06,100 --> 00:00:08,000\n第四句\n\n'
+            '5\n00:00:09,500 --> 00:00:11,000\n停顿后新段落\n'
+        )
+        spans = core.parse_subtitle_spans(srt_pause)
+        self.assertEqual(len(spans), 5)
+        self.assertEqual(spans[0], (0.0, 2.0, '第一句'))
+        self.assertEqual(spans[4], (9.5, 11.0, '停顿后新段落'))
+        self.assertEqual(len(core.parse_subtitle_cues(srt_pause)), 5)
+        out_pause = core.format_transcript(srt_pause)
+        self.assertIn('### 00:00', out_pause)
+        self.assertIn('### 00:09', out_pause)
+
+        # 2) 大静音 gap >= 2.5s 立即切节
+        srt_big_gap = (
+            '1\n00:00:00,000 --> 00:00:02,000\n开场\n\n'
+            '2\n00:00:05,000 --> 00:00:07,000\n换话题\n'
+        )
+        out_gap = core.format_transcript(srt_big_gap)
+        self.assertIn('### 00:00\n\n- 开场', out_gap)
+        self.assertIn('### 00:05\n\n- 换话题', out_gap)
+
+        # 3) 快节奏无停顿无标点 B 站自动字幕：每句独立成行，不粘连，且受硬上限切段
+        fast_blocks = []
+        for i in range(16):
+            st = i * 2
+            en = st + 2
+            fast_blocks.append(f'{i+1}\n00:00:{st:02d},000 --> 00:00:{en:02d},000\n第{i+1}条无标点短句\n')
+        out_fast = core.format_transcript('\n'.join(fast_blocks))
+        self.assertEqual(out_fast.count('\n- 第'), 16)
+        self.assertGreaterEqual(out_fast.count('### '), 2)
 
     def test_vtt_rolling_captions_dedup_and_tags(self):
         vtt = (
@@ -56,6 +127,13 @@ class TranscriptFormatTest(unittest.TestCase):
             '01:00:05.000 --> 01:00:08.000\n'
             'One hour later\n'
         )
+        spans = core.parse_subtitle_spans(vtt)
+        self.assertEqual([t for _, _, t in spans], [
+            'Hello world & friends',
+            'Welcome to Gemini',
+            'Let us begin',
+            'One hour later',
+        ])
         cues = core.parse_subtitle_cues(vtt)
         self.assertEqual([t for _, t in cues], [
             'Hello world & friends',
@@ -66,16 +144,51 @@ class TranscriptFormatTest(unittest.TestCase):
         out = core.format_transcript(vtt)
         self.assertEqual(out.count('Hello world & friends'), 1)
         self.assertEqual(out.count('Welcome to Gemini'), 1)
-        self.assertIn('[00:01] Hello world & friends Welcome to Gemini Let us begin', out)
-        self.assertIn('[1:00:05] One hour later', out)
+        self.assertIn('### 00:01\n\n- Hello world & friends\n- Welcome to Gemini\n- Let us begin', out)
+        self.assertIn('### 1:00:05\n\n- One hour later', out)
         self.assertNotIn('<c>', out)
         self.assertNotIn('WEBVTT', out)
 
+    def test_dialog_bullet_escape(self):
+        srt = (
+            '1\n00:00:01,000 --> 00:00:02,000\n- 你好\n\n'
+            '2\n00:00:02,100 --> 00:00:03,000\n* 星号开头\n\n'
+            '3\n00:00:03,100 --> 00:00:04,000\n+ 加号开头\n'
+        )
+        out = core.format_transcript(srt)
+        self.assertIn('- — 你好', out)
+        self.assertIn('- — 星号开头', out)
+        self.assertIn('- — 加号开头', out)
+
     def test_plain_text_fallback(self):
         out = core.format_transcript('第一行文字\n{\\an8}第二行文字\n', title='无时间轴')
-        self.assertIn('标题：无时间轴', out)
-        self.assertIn('第一行文字\n第二行文字\n', out)
+        self.assertIn('# 无时间轴', out)
+        self.assertIn('- 第一行文字\n- 第二行文字\n', out)
 
+    def test_ai_summary_prompt_and_payload(self):
+        prompt = core.AI_SUMMARY_PROMPT
+        self.assertNotIn('Gemini', prompt)
+        for marker in (
+            '严谨的研究助理',
+            '默认使用简体中文输出',
+            '分级纠错与防幻觉',
+            '[疑似: 猜测词 / 原文: 字幕原词]',
+            '按体量自适应，去噪保干',
+            '区分事实与观点',
+            '时间戳严谨',
+            '若文字稿不含时间戳，则省略标注',
+            '核心定位与主旨',
+            '脉络拆解与论证逻辑',
+            '视觉盲区提醒（需回看画面）',
+            '结构化干货清单',
+            '避免大段重复',
+            '研究延伸（AI 辅助审视，与视频原意严格区分）',
+            '请严格按以上要求处理下方文字稿：',
+        ):
+            self.assertIn(marker, prompt)
+        payload = core.build_ai_summary_payload('  # 示例\n\n### 00:00\n\n- 你好  ')
+        self.assertEqual(payload, f'{prompt}\n\n---\n\n# 示例\n\n### 00:00\n\n- 你好\n')
+        self.assertEqual(core.build_ai_summary_payload('   '), prompt)
 
 class SummaryOptionTest(unittest.TestCase):
     def test_build_options_sub_langs_default_unchanged(self):
@@ -86,11 +199,21 @@ class SummaryOptionTest(unittest.TestCase):
         self.assertFalse(any(o.kind == 'subtitle' for o in core.build_options(info)))
         opts = core.build_options(info, sub_langs='zh_orig')
         sub_opts = [o for o in opts if o.kind == 'subtitle']
-        self.assertEqual(len(sub_opts), 1)
+        self.assertEqual(len(sub_opts), 2)
         self.assertEqual(sub_opts[0].tag, '文字稿')
+        self.assertEqual(sub_opts[0].format, 'subtitle')
         self.assertIn('仅文字稿', sub_opts[0].label)
         self.assertIn('简中', sub_opts[0].label)
-        self.assertEqual(sub_opts[0].convert, 'txt')
+        self.assertIn('MD', sub_opts[0].label)
+        self.assertNotIn('附 AI 提示词', sub_opts[0].label)
+        self.assertNotIn('TXT', sub_opts[0].label)
+        self.assertEqual(sub_opts[0].convert, 'md')
+        self.assertEqual(sub_opts[1].tag, '文字稿+提示词')
+        self.assertEqual(sub_opts[1].format, 'subtitle_prompt')
+        self.assertIn('仅文字稿（附 AI 提示词）', sub_opts[1].label)
+        self.assertIn('简中', sub_opts[1].label)
+        self.assertIn('MD', sub_opts[1].label)
+        self.assertEqual(sub_opts[1].convert, 'md_prompt')
 
     def test_build_options_omits_subtitle_for_live_or_no_subs(self):
         base = {'formats': [{'format_id': 'v1', 'ext': 'mp4', 'height': 720, 'vcodec': 'avc1', 'acodec': 'mp4a'}]}
@@ -107,7 +230,9 @@ class SummaryOptionTest(unittest.TestCase):
             'subtitles': {'zh-Hans': [{'ext': 'srt', 'url': 'https://x/s.srt'}]},
         }
         opts = core.build_options(info, sub_langs='zh_orig')
-        self.assertEqual(opts[core.pick_summary_option(opts)].kind, 'subtitle')
+        picked = opts[core.pick_summary_option(opts)]
+        self.assertEqual(picked.kind, 'subtitle')
+        self.assertEqual(picked.convert, 'md')
 
     def test_pick_summary_option_skips_flac_and_dolby(self):
         opts = [
@@ -149,7 +274,7 @@ class _FakeYdl:
     def prepare_filename(self, info):
         import re
         outtmpl = self.opts['outtmpl']['default']
-        ext = info.get('ext') or 'txt'
+        ext = info.get('ext') or 'md'
         title = info.get('title') or 'video'
         out = re.sub(r'%\(title\)(?:\.\d+)?s', title, outtmpl)
         return out.replace('%(ext)s', ext)
@@ -173,10 +298,15 @@ class SubtitleDownloadManagerTest(unittest.TestCase):
         mgr = core.DownloadManager(lambda: settings, lambda task: None, lambda level, msg: logs.append((level, msg)))
         return mgr
 
-    def _run_sub_task(self, info, sub_payloads=None, overwrite=False, sub_langs='zh_orig', out_dir=''):
+    def _run_sub_task(self, info, sub_payloads=None, overwrite=False, sub_langs='zh_orig', out_dir='', with_prompt=False):
         logs = []
         s = Settings(download_dir=out_dir, sub_langs=sub_langs, filename_template='title')
         mgr = self._make_manager(s, logs)
+        opt = (
+            core.QualityOption('仅文字稿（附 AI 提示词） · 简中 · MD', '文字稿+提示词', 'subtitle_prompt', 'subtitle', convert='md_prompt')
+            if with_prompt else
+            core.QualityOption('仅文字稿 · 简中 · MD', '文字稿', 'subtitle', 'subtitle', convert='md')
+        )
         video = core.ParsedVideo(
             url=info.get('webpage_url') or 'https://example.com/v',
             info=info,
@@ -184,38 +314,43 @@ class SubtitleDownloadManagerTest(unittest.TestCase):
             platform='YouTube',
             duration=info.get('duration') or 60,
             uploader=info.get('uploader') or 'Alice',
-            options=[core.QualityOption('仅文字稿 · 简中 · TXT', '文字稿', 'subtitle', 'subtitle', convert='txt')],
+            options=[opt],
         )
         task = core.DownloadTask(video, video.options[0], out_dir, save_cover=False)
         task.overwrite = overwrite
         task.save_subs = False
         task.save_danmaku = False
-        with mock.patch.object(core, 'site_cookies_fresh', return_value=False), \
-             mock.patch.object(core, 'fix_hls_subs', side_effect=lambda ydl, src, langs, opt: src), \
-             mock.patch.object(core, 'new_ydl', side_effect=lambda opts: _FakeYdl(opts, sub_payloads)):
+        task._settled = threading.Event()
+        with mock.patch.object(core, 'new_ydl', lambda opts: _FakeYdl(opts, sub_payloads)), \
+                mock.patch.object(core, 'site_cookies_fresh', lambda *a, **k: None), \
+                mock.patch.object(core, 'fix_hls_subs', lambda _ydl, i, _langs, _opt: i), \
+                mock.patch.object(mgr, '_network_again', lambda _t: True):
             mgr._download_subtitle(task)
         return task, logs
 
-    def test_single_language_writes_txt_and_cleans_temp_srt(self):
+    def test_single_language_writes_clean_md_and_removes_temp_srt(self):
         with tempfile.TemporaryDirectory() as d:
             info = {
                 'id': 'abc',
                 'title': 'Demo',
                 'uploader': 'Alice',
-                'webpage_url': 'https://example.com/abc',
+                'webpage_url': 'https://www.bilibili.com/video/BV1x4mfz1EjF/?spm_id_from=333.337&vd_source=xyz',
+                'description': '演示视频简介',
                 'duration': 45,
                 'subtitles': {'zh-Hans': [{'ext': 'srt', 'url': 'https://x/zh.srt'}]},
             }
             srt = '1\n00:00:01,000 --> 00:00:03,000\n你好世界\n'
             task, _ = self._run_sub_task(info, {'zh-Hans': srt}, out_dir=d)
             self.assertEqual(task.status, core.DONE)
-            self.assertTrue(task.filepath.endswith('.txt'))
+            self.assertTrue(task.filepath.endswith('.md'))
             self.assertTrue(os.path.isfile(task.filepath))
             with open(task.filepath, 'r', encoding='utf-8') as f:
                 body = f.read()
-            self.assertIn('标题：Demo', body)
-            self.assertIn('[00:01] 你好世界', body)
-            # 确认无残留 .srt 或临时目录
+            self.assertIn('# Demo', body)
+            self.assertIn('> **简介**：演示视频简介', body)
+            self.assertIn('- **链接**：https://www.bilibili.com/video/BV1x4mfz1EjF/', body)
+            self.assertNotIn('spm_id_from', body)
+            self.assertIn('### 00:01\n\n- 你好世界', body)
             leftovers = [name for name in os.listdir(d) if name.endswith('.srt') or name.startswith('.vd_sub_')]
             self.assertEqual(leftovers, [])
 
@@ -228,10 +363,11 @@ class SubtitleDownloadManagerTest(unittest.TestCase):
             }
             task, _ = self._run_sub_task(info, {}, out_dir=d)
             self.assertEqual(task.status, core.DONE)
+            self.assertTrue(task.filepath.endswith('.md'))
             with open(task.filepath, 'r', encoding='utf-8') as f:
-                self.assertIn('[00:02] 内联字幕内容', f.read())
+                self.assertIn('### 00:02\n\n- 内联字幕内容', f.read())
 
-    def test_multi_language_creates_separate_txt_files(self):
+    def test_multi_language_creates_separate_md_files(self):
         with tempfile.TemporaryDirectory() as d:
             info = {
                 'id': 'ml1',
@@ -248,15 +384,15 @@ class SubtitleDownloadManagerTest(unittest.TestCase):
             }
             task, _ = self._run_sub_task(info, payloads, out_dir=d)
             self.assertEqual(task.status, core.DONE)
-            self.assertTrue(task.filepath.endswith('.zh-Hans.txt'))
+            self.assertTrue(task.filepath.endswith('.zh-Hans.md'))
             self.assertEqual(len(task.attachments), 1)
             en_path = next(iter(task.attachments))
-            self.assertTrue(en_path.endswith('.en.txt'))
+            self.assertTrue(en_path.endswith('.en.md'))
             self.assertTrue(os.path.isfile(en_path))
 
-    def test_existing_txt_returns_exists_when_not_overwrite(self):
+    def test_existing_md_returns_exists_when_not_overwrite(self):
         with tempfile.TemporaryDirectory() as d:
-            existing = os.path.join(d, 'Already.txt')
+            existing = os.path.join(d, 'Already.md')
             with open(existing, 'w', encoding='utf-8') as f:
                 f.write('OLD')
             info = {
@@ -268,6 +404,62 @@ class SubtitleDownloadManagerTest(unittest.TestCase):
             self.assertEqual(task.status, core.EXISTS)
             with open(existing, 'r', encoding='utf-8') as f:
                 self.assertEqual(f.read(), 'OLD')
+
+    def test_prompt_subtitle_writes_marked_md_and_coexists_with_plain(self):
+        with tempfile.TemporaryDirectory() as d:
+            info = {
+                'id': 'abc',
+                'title': 'Demo',
+                'uploader': 'Alice',
+                'webpage_url': 'https://www.bilibili.com/video/BV1x4mfz1EjF/?spm_id_from=333.337&vd_source=xyz',
+                'description': '演示视频简介',
+                'duration': 45,
+                'subtitles': {'zh-Hans': [{'ext': 'srt', 'url': 'https://x/zh.srt'}]},
+            }
+            srt = '1\n00:00:01,000 --> 00:00:03,000\n你好世界\n'
+            t_plain, _ = self._run_sub_task(info, {'zh-Hans': srt}, out_dir=d, with_prompt=False)
+            t_prompt, _ = self._run_sub_task(info, {'zh-Hans': srt}, out_dir=d, with_prompt=True)
+            self.assertEqual(t_plain.status, core.DONE)
+            self.assertEqual(t_prompt.status, core.DONE)
+            self.assertTrue(t_plain.filepath.endswith('Demo.md'))
+            self.assertTrue(t_prompt.filepath.endswith('Demo [AI提示词].md'))
+            with open(t_plain.filepath, 'r', encoding='utf-8') as f:
+                plain_body = f.read()
+            with open(t_prompt.filepath, 'r', encoding='utf-8') as f:
+                prompt_body = f.read()
+            self.assertNotIn(core.AI_SUMMARY_PROMPT, plain_body)
+            self.assertTrue(prompt_body.startswith(core.AI_SUMMARY_PROMPT))
+            for marker in ('# Demo', '> **简介**：演示视频简介', '- **链接**：https://www.bilibili.com/video/BV1x4mfz1EjF/', '### 00:01\n\n- 你好世界'):
+                self.assertIn(marker, plain_body)
+                self.assertIn(marker, prompt_body)
+            t_dup, _ = self._run_sub_task(info, {'zh-Hans': srt}, overwrite=False, out_dir=d, with_prompt=True)
+            self.assertEqual(t_dup.status, core.EXISTS)
+
+    def test_multi_language_prompt_subtitle_uses_prompt_mark(self):
+        with tempfile.TemporaryDirectory() as d:
+            info = {
+                'id': 'ml2',
+                'title': 'Bilingual',
+                'language': 'en',
+                'subtitles': {
+                    'zh-Hans': [{'ext': 'srt', 'url': 'https://x/zh.srt'}],
+                    'en': [{'ext': 'srt', 'url': 'https://x/en.srt'}],
+                },
+            }
+            payloads = {
+                'zh-Hans': '1\n00:00:01,000 --> 00:00:02,000\n你好\n',
+                'en': '1\n00:00:01,000 --> 00:00:02,000\nHello\n',
+            }
+            task, _ = self._run_sub_task(info, payloads, out_dir=d, with_prompt=True)
+            self.assertEqual(task.status, core.DONE)
+            self.assertTrue(task.filepath.endswith('Bilingual [AI提示词].zh-Hans.md'))
+            en_path = next(iter(task.attachments))
+            self.assertTrue(en_path.endswith('Bilingual [AI提示词].en.md'))
+            for fp, text in ((task.filepath, '- 你好'), (en_path, '- Hello')):
+                with open(fp, 'r', encoding='utf-8') as f:
+                    body = f.read()
+                self.assertTrue(body.startswith(core.AI_SUMMARY_PROMPT))
+                self.assertIn(text, body)
 
     def test_no_subtitles_fails_cleanly(self):
         with tempfile.TemporaryDirectory() as d:

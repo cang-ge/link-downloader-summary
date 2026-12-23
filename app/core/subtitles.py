@@ -145,6 +145,7 @@ def fix_hls_subs(ydl, info, langs, option):
 
 
 BURNED_MARK = ' [弹幕版]'          # 弹幕版的文件名最后加的
+PROMPT_MARK = ' [AI提示词]'        # 附带 AI 总结提示词的文字稿文件名后缀
 
 
 def has_danmaku(info):
@@ -154,8 +155,107 @@ def has_danmaku(info):
 _ASS_TAG_RE = re.compile(r'\{\\[^}]*\}')
 _ANY_TAG_RE = re.compile(r'<[^>\n]*>')
 _WS_RE = re.compile(r'[ \t]+')
-_CJK_RE = re.compile(r'[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]')
 _VTT_SKIP_PREFIXES = ('WEBVTT', 'NOTE', 'STYLE', 'REGION', 'Kind:', 'Language:')
+_TRACKING_PREFIXES = ('utm_', 'spm_', 'share_', 'xsec_')
+_TRACKING_KEYS = frozenset({
+    'vd_source', 'from_spmid', 'bbid', 'buvid', 'is_story_h5', 'unique_k',
+    'plat_id', 'si', 'feature', 'pp', 'fbclid', 'gclid', 'yclid', 'igshid',
+    'igsh', 'ref_src', 'ref_url', 'mc_cid', 'mc_eid', 'apptime', 'appname',
+})
+_DESC_EMPTY_MARKS = frozenset({'-', '—', '--', '无', '暂无简介'})
+_PUNCT_STRIP_RE = re.compile(r'[\s\u3000\.,!?;:，。！？；：、（）()【】\[\]"\'“”‘’·—_-]+')
+_SENTENCE_END_CHARS = '。！？.!?…；;'
+
+AI_SUMMARY_PROMPT = (
+    '你是一位严谨的研究助理。请阅读下方视频文字稿（含顶部的视频标题与简介），站在**学习者与研究者**的视角，输出一份高信息密度的结构化笔记。默认使用简体中文输出，专有名词、工具名、代码与关键参数保留英文原文。\n\n'
+    '### 执行原则\n'
+    '1. **分级纠错与防幻觉**：文字稿可能来自自动语音字幕（含谐音错词、漏标点，或中英混杂时把专有名词误识为普通英文单词/中文谐音）。请结合标题、简介与上下文静默修正**高确定性**错误（无需列出纠错过程）；对**无法确定原意**的术语、人名、工具名或数据，严禁臆测补全，必须标注为 `[疑似: 猜测词 / 原文: 字幕原词]`。严格忠于原文，不得编造视频未提及的细节。\n'
+    '2. **按体量自适应，去噪保干**：自动跳过寒暄、过渡口水话、重复铺垫与广告植入；对核心内容**严禁过度压缩**，保留具体数据指标、推导逻辑、实操细节与反例，避免“介绍了几种优化方法”这类空泛概括。同时按视频类型与长度灵活详略——非论证类（如工具清单、操作教程）或原文未展开的维度**直接省略，严禁为凑结构而脑补**。\n'
+    '3. **区分事实与观点**：明确区分说话人引用的**客观事实/实测数据**与**个人观点/推测**，保留关键结论的**适用前提与限制条件**。\n'
+    '4. **时间戳严谨**：正文与提醒中引用的时间戳**只能使用文字稿中实际出现的小节标记**（如 `[00:17]`），严禁自行推算或编造未出现的秒数；若文字稿不含时间戳，则省略标注。\n\n'
+    '### 输出结构\n'
+    '1. **核心定位与主旨**\n'
+    '   - **核心问题**：用 1 句话概括视频试图解决的核心问题或探讨的主题。\n'
+    '   - **核心结论**：用 1–5 句话（视视频体量定）提炼最终论点与核心结论。\n\n'
+    '2. **脉络拆解与论证逻辑**\n'
+    '   - 按**逻辑模块**（而非机械按时间切分）提炼要点，关键节点标注对应小节时间戳。\n'
+    '   - 对包含论证或方案分析的内容，写清**“结论 + 底层逻辑/依据 + 权衡取舍（Trade-off）或边界条件”**；若为纯清单/步骤类视频，则按分类或流程清晰展开，不硬凑论证。\n'
+    '   - 若视频对多个工具、方案或概念做了横向比较，直接用 **Markdown 表格**整理对比维度。\n\n'
+    '3. **视觉盲区提醒（需回看画面）**\n'
+    '   - 仅筛选**不看画面就会丢失关键信息或无法复现**的片段（如架构图、数据图表、具体代码/参数、界面操作步骤等），标注对应小节时间戳及需查看的内容；若纯靠文字已可完整理解，则写“无明显画面依赖”。\n\n'
+    '4. **结构化干货清单**（侧重可复用的实体与速查索引；按实际内容提取，无则省略；若第 2 部分已完整展开流程或清单，此处仅做精炼索引或省略，避免大段重复）\n'
+    '   - **核心概念/框架**：重点解释的新术语、模型或心智模型。\n'
+    '   - **工具/项目/参考源**：提及的具体工具、代码仓库、论文、书籍或案例。\n'
+    '   - **关键数据/操作步骤**：具体指标、参数或可复现的流程。\n'
+    '   - **避坑点/常见误区**：说话人强调的易错点或反直觉教训。\n\n'
+    '5. **研究延伸（AI 辅助审视，与视频原意严格区分）**\n'
+    '   - 按需给出 1–3 条高价值提示：优先指出视频中**缺乏充分证据的论断**或**未展开的局限性**；若为纯实操/清单类视频且无明显论证漏洞，改为给出最值得顺藤摸瓜查证的关键词或对比方向，不硬凑套话。\n\n'
+    '请严格按以上要求处理下方文字稿：'
+)
+
+def build_ai_summary_payload(transcript_text):
+    """把内置通用 AI 总结提示词与文字稿拼成可直接粘贴给任意 AI/Agent 的完整内容。"""
+    body = (transcript_text or '').strip()
+    if not body:
+        return AI_SUMMARY_PROMPT
+    return f'{AI_SUMMARY_PROMPT}\n\n---\n\n{body}\n'
+
+
+def clean_video_url(url):
+    """移除视频链接中常见的追踪参数，保留分 P、时间戳等有效定位参数。"""
+    raw = (url or '').strip()
+    if not raw:
+        return ''
+    parts = urllib.parse.urlsplit(raw)
+    if parts.scheme.lower() not in ('http', 'https'):
+        return raw
+    kept = []
+    for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=False):
+        kl = k.lower()
+        if kl in _TRACKING_KEYS or kl.startswith(_TRACKING_PREFIXES):
+            continue
+        kept.append((k, v))
+    query = urllib.parse.urlencode(kept)
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+
+
+def _clean_description(description, title='', max_chars=400, max_lines=6):
+    """清洗视频简介并格式化为单块 Markdown 引用，过滤空值与标题重复。"""
+    text = (description or '').replace('\r\n', '\n').replace('\r', '\n')
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return ''
+    joined = '\n'.join(lines)
+    if joined in _DESC_EMPTY_MARKS:
+        return ''
+    if title:
+        norm_title = _PUNCT_STRIP_RE.sub('', title).lower()
+        norm_desc = _PUNCT_STRIP_RE.sub('', joined).lower()
+        if norm_title and norm_desc == norm_title:
+            return ''
+    kept = []
+    total = 0
+    truncated = False
+    for ln in lines:
+        if len(kept) >= max_lines:
+            truncated = True
+            break
+        remain = max_chars - total
+        if remain <= 0:
+            truncated = True
+            break
+        if len(ln) > remain:
+            kept.append(ln[:remain].rstrip())
+            truncated = True
+            break
+        kept.append(ln)
+        total += len(ln)
+    if truncated and kept:
+        kept[-1] = kept[-1].rstrip('。….,，;； ') + '…'
+    out = [f'> **简介**：{kept[0]}']
+    for ln in kept[1:]:
+        out.append(f'> {ln}')
+    return '\n'.join(out)
 
 
 def _fmt_ts(sec):
@@ -180,20 +280,16 @@ def _clean_sub_line(line):
     return _WS_RE.sub(' ', line).strip()
 
 
-def _join_parts(left, right):
-    if not left:
-        return right
-    if not right:
-        return left
-    if _CJK_RE.match(left[-1]) or _CJK_RE.match(right[0]):
-        return left + right
-    return f'{left} {right}'
+def _fmt_cue_bullet(text):
+    if text.startswith(('- ', '* ', '+ ')):
+        text = '— ' + text[2:]
+    return f'- {text}'
 
 
-def parse_subtitle_cues(raw_text):
-    """解析 SRT / WebVTT 为有序的 [(开始秒, 文本), ...]，自动去重 YouTube 滚动自动字幕。"""
+def parse_subtitle_spans(raw_text):
+    """解析 SRT / WebVTT 为有序的 [(开始秒, 结束秒, 文本), ...]，自动去重滚动字幕。"""
     text = (raw_text or '').lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
-    cues = []
+    spans = []
     recent = []
     for block in re.split(r'\n{2,}', text):
         stripped = block.strip()
@@ -203,6 +299,7 @@ def parse_subtitle_cues(raw_text):
         if not m:
             continue
         start = _parse_cue_sec(m.group(1))
+        end = max(start, _parse_cue_sec(m.group(2)))
         raw_lines = [_clean_sub_line(ln) for ln in m.group(3).split('\n')]
         lines = [ln for ln in raw_lines if ln]
         if not lines:
@@ -216,55 +313,81 @@ def parse_subtitle_cues(raw_text):
                 break
         lines = lines[skip:]
         for line in lines:
-            if cues:
-                prev_start, prev_text = cues[-1]
+            if spans:
+                prev_start, prev_end, prev_text = spans[-1]
                 if line == prev_text:
+                    spans[-1] = (prev_start, max(prev_end, end), prev_text)
                     continue
                 if line.startswith(prev_text) and start - prev_start < 2.5:
-                    cues[-1] = (prev_start, line)
+                    spans[-1] = (prev_start, max(prev_end, end), line)
                     if recent:
                         recent[-1] = line
                     else:
                         recent.append(line)
                     continue
-            cues.append((start, line))
+            spans.append((start, end, line))
             recent.append(line)
             if len(recent) > 4:
                 recent.pop(0)
-    return cues
+    return spans
 
 
-def format_transcript(raw_text, *, title='', uploader='', url='', duration=0, lang_label=''):
-    """把 SRT/VTT 清洗为适合发给 Gemini 总结的带时间戳纯文本文字稿。"""
-    header = []
-    if title:
-        header.append(f'标题：{title}')
-    if uploader:
-        header.append(f'作者：{uploader}')
+def parse_subtitle_cues(raw_text):
+    """解析 SRT / WebVTT 为有序的 [(开始秒, 文本), ...]，向后兼容旧调用方。"""
+    return [(start, text) for start, _end, text in parse_subtitle_spans(raw_text)]
+
+
+def format_transcript(raw_text, *, title='', uploader='', url='', duration=0, lang_label='', description=''):
+    """把 SRT/VTT 清洗为高可读性的 Markdown 文字稿（人眼易读，也适合直接发给任意 AI/Agent 总结）。"""
+    header_blocks = []
+    if title and title.strip():
+        header_blocks.append(f'# {title.strip()}')
+    meta = []
+    if uploader and uploader.strip():
+        meta.append(f'- **作者**：{uploader.strip()}')
     if duration and duration > 0:
-        header.append(f'时长：{_fmt_ts(duration)}')
-    if lang_label:
-        header.append(f'语言：{lang_label}')
-    if url:
-        header.append(f'链接：{url}')
-    prefix = ('\n'.join(header) + '\n---\n\n') if header else ''
+        meta.append(f'- **时长**：{_fmt_ts(duration)}')
+    if lang_label and lang_label.strip():
+        meta.append(f'- **字幕**：{lang_label.strip()}')
+    cleaned_url = clean_video_url(url)
+    if cleaned_url:
+        meta.append(f'- **链接**：{cleaned_url}')
+    if meta:
+        header_blocks.append('\n'.join(meta))
+    desc_block = _clean_description(description, title=title)
+    if desc_block:
+        header_blocks.append(desc_block)
+    prefix = ('\n\n'.join(header_blocks) + '\n\n---\n\n') if header_blocks else ''
 
-    cues = parse_subtitle_cues(raw_text)
-    if not cues:
+    spans = parse_subtitle_spans(raw_text)
+    if not spans:
         raw_lines = [_clean_sub_line(ln) for ln in (raw_text or '').lstrip('\ufeff').splitlines()]
         body_lines = [ln for ln in raw_lines if ln and not ln.startswith(_VTT_SKIP_PREFIXES)]
-        return prefix + '\n'.join(body_lines) + ('\n' if body_lines else '')
+        return prefix + '\n'.join(_fmt_cue_bullet(ln) for ln in body_lines) + ('\n' if body_lines else '')
 
-    blocks = []
-    block_start = prev_start = cues[0][0]
-    block_text = cues[0][1]
-    for cue_start, cue_text in cues[1:]:
-        if (cue_start - block_start >= 30.0) or (cue_start - prev_start >= 4.0) or (len(block_text) >= 240):
-            blocks.append(f'[{_fmt_ts(block_start)}] {block_text}')
-            block_start = cue_start
-            block_text = cue_text
+    sections = []
+    sec_start, prev_end, first_text = spans[0]
+    sec_lines = [_fmt_cue_bullet(first_text)]
+    prev_text = first_text
+    for cue_start, cue_end, cue_text in spans[1:]:
+        gap = max(0.0, cue_start - prev_end)
+        elapsed = cue_start - sec_start
+        line_count = len(sec_lines)
+        ended_sentence = bool(prev_text) and prev_text[-1] in _SENTENCE_END_CHARS
+        should_break = (
+            gap >= 2.5
+            or (gap >= 1.2 and (elapsed >= 15.0 or line_count >= 4))
+            or ((elapsed >= 30.0 or line_count >= 10) and (gap >= 0.35 or ended_sentence))
+            or elapsed >= 45.0
+            or line_count >= 14
+        )
+        if should_break:
+            sections.append(f'### {_fmt_ts(sec_start)}\n\n' + '\n'.join(sec_lines))
+            sec_start = cue_start
+            sec_lines = [_fmt_cue_bullet(cue_text)]
         else:
-            block_text = _join_parts(block_text, cue_text)
-        prev_start = cue_start
-    blocks.append(f'[{_fmt_ts(block_start)}] {block_text}')
-    return prefix + '\n\n'.join(blocks) + '\n'
+            sec_lines.append(_fmt_cue_bullet(cue_text))
+        prev_end = max(prev_end, cue_end)
+        prev_text = cue_text
+    sections.append(f'### {_fmt_ts(sec_start)}\n\n' + '\n'.join(sec_lines))
+    return prefix + '\n\n'.join(sections) + '\n'

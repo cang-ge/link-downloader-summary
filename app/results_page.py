@@ -28,7 +28,7 @@ PRESETS = [('pick', '逐个选择', None, '每个视频默认最高画质，可�
            ('720', '全部 720p', 720, ''), ('480', '全部 480p', 480, ''), ('360', '全部 360p', 360, ''),
            ('audio', '全部仅音频', 'audio', '只列出音频：无损、杜比全景声、Opus、AAC…，默认选音质最好的'),
            ('mp3', '全部转为 MP3', 'mp3', '只列出音频，默认选转为 MP3'),
-           ('summary', '总结素材（字幕/音频）', 'summary', '有字幕只下文字稿（TXT），无字幕自动选轻量音频，方便发给 Gemini 总结')]
+           ('summary', '总结素材（字幕/音频）', 'summary', '有字幕只下文字稿（MD），无字幕自动选轻量音频，方便发给 AI 总结')]
 AUDIO_PRESETS = ('audio', 'mp3')
 PRESET_BY_KEY = {k: (name, val, tip) for k, name, val, tip in PRESETS}
 

@@ -202,9 +202,14 @@ _CUE_RE = _subtitles._CUE_RE
 _hls_srt = _subtitles._hls_srt
 fix_hls_subs = _subtitles.fix_hls_subs
 BURNED_MARK = _subtitles.BURNED_MARK
+PROMPT_MARK = _subtitles.PROMPT_MARK
 has_danmaku = _subtitles.has_danmaku
+clean_video_url = _subtitles.clean_video_url
+parse_subtitle_spans = _subtitles.parse_subtitle_spans
 parse_subtitle_cues = _subtitles.parse_subtitle_cues
 format_transcript = _subtitles.format_transcript
+AI_SUMMARY_PROMPT = _subtitles.AI_SUMMARY_PROMPT
+build_ai_summary_payload = _subtitles.build_ai_summary_payload
 
 ParsedVideo = _parser.ParsedVideo
 needs_queue = _parser.needs_queue
@@ -258,7 +263,7 @@ __all__ = (
     'name_hls_audio', 'one_list', 'past_bot_check', 'extract', 'QualityOption', 'CODEC_PREFS', 'codec_family',
     'short_side', 'fmt_size', 'fmt_rate', 'pick_format', 'HDR_ONLY_MSG', 'hdr_only', 'GALLERY_TAG', 'is_gallery',
     'gallery_summary', 'short_summary', 'gallery_options', 'GIF_LIMIT', 'gif_options', 'build_options', 'pick_summary_option', 'SUB_ZH',
-    'SUB_NAMES', 'sub_name', 'pick_subtitles', 'fix_hls_subs', 'BURNED_MARK', 'has_danmaku', 'parse_subtitle_cues', 'format_transcript', 'ParsedVideo',
+    'SUB_NAMES', 'sub_name', 'pick_subtitles', 'fix_hls_subs', 'BURNED_MARK', 'PROMPT_MARK', 'has_danmaku', 'clean_video_url', 'parse_subtitle_spans', 'parse_subtitle_cues', 'format_transcript', 'AI_SUMMARY_PROMPT', 'build_ai_summary_payload', 'ParsedVideo',
     'needs_queue', 'Parser', 'QUEUED', 'RUNNING', 'MERGING', 'PAUSED', 'DONE', 'EXISTS', 'FAILED', 'CANCELED',
     'STATUS_TEXT', 'DownloadTask', 'gallery_items', 'picked_label', 'gallery_files', 'gallery_paths', 'IMAGE_EXTS',
     'VIDEO_EXTS', 'sniff_ext', 'existing_variant', 'fetch_file', 'LIVE_CUT', 'LIVE_REFUSED', 'DownloadManager',

@@ -632,7 +632,7 @@ class DownloadManager:
         return ''
 
     def _download_subtitle(self, task):
-        """仅下载字幕并清洗为适合发给 Gemini 总结的 TXT 文字稿，不下载视频或音频。"""
+        """仅下载字幕并清洗为高可读性的 Markdown（.md）文字稿，不下载视频或音频。"""
         s = self.get_settings()
         info = task.video.info
         logger = core._Logger(self.log, f'[任务{task.id}] ')
@@ -651,11 +651,13 @@ class DownloadManager:
             outtmpl = self._outtmpl(task, s)
             os.makedirs(task.out_dir, exist_ok=True)
             with core.new_ydl({**base_opts, 'outtmpl': {'default': outtmpl}}) as ydl:
-                target_template = ydl.prepare_filename({**info, 'ext': 'txt'})
+                target_template = ydl.prepare_filename({**info, 'ext': 'md'})
             base = os.path.splitext(target_template)[0]
+            with_prompt = (task.option.convert == 'md_prompt')
+            out_base = base + (core.PROMPT_MARK if with_prompt else '')
             parent = os.path.dirname(base) or task.out_dir
             os.makedirs(parent, exist_ok=True)
-            task._expected_name = base + '.txt'
+            task._expected_name = out_base + '.md'
 
             collected = []
             with tempfile.TemporaryDirectory(dir=parent, prefix='.vd_sub_') as tmp_dir:
@@ -706,7 +708,7 @@ class DownloadManager:
             if not collected:
                 self._fail_task(task, error='文字稿下载失败，请检查网络或登录后重试', error_raw='')
                 return
-            dests = [f'{base}.txt'] if len(collected) == 1 else [f'{base}.{lang}.txt' for lang, _ in collected]
+            dests = [f'{out_base}.md'] if len(collected) == 1 else [f'{out_base}.{lang}.md' for lang, _ in collected]
             if not task.overwrite and all(os.path.isfile(p) for p in dests):
                 task.filepath = dests[0]
                 for extra_path in dests[1:]:
@@ -725,7 +727,10 @@ class DownloadManager:
                     url=url,
                     duration=duration,
                     lang_label=core.sub_name(lang, lang in autos),
+                    description=info.get('description') or '',
                 )
+                if with_prompt:
+                    cleaned = core.build_ai_summary_payload(cleaned)
                 tmp_out = dest + '.part'
                 try:
                     with open(tmp_out, 'w', encoding='utf-8', newline='\n') as f:

@@ -452,14 +452,24 @@ def build_options(info, codec_pref='compat', merge_audio=None, hdr=True, sub_lan
             names = [subtitles.sub_name(x) for x in human] + [subtitles.sub_name(x, True) for x in autos]
             lang_text = '/'.join(names[:3]) + f' 等{len(names)}种' if len(names) > 3 else '/'.join(names)
             options.append(QualityOption(
-                label=f'仅文字稿 · {lang_text} · TXT',
+                label=f'仅文字稿 · {lang_text} · MD',
                 tag='文字稿',
                 format='subtitle',
                 kind='subtitle',
                 res=0,
                 size=0,
                 streams=[],
-                convert='txt',
+                convert='md',
+            ))
+            options.append(QualityOption(
+                label=f'仅文字稿（附 AI 提示词） · {lang_text} · MD',
+                tag='文字稿+提示词',
+                format='subtitle_prompt',
+                kind='subtitle',
+                res=0,
+                size=0,
+                streams=[],
+                convert='md_prompt',
             ))
     if not options:
         options.append(QualityOption(label='默认', tag='默认', format='best', kind='video'))

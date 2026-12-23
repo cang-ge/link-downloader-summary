@@ -805,7 +805,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.task_row.pop(task.id, None)
             self.tasks_empty.setVisible(not (self.task_views or self.pan_views))
 
-    def _copy_transcript(self, task, path=None):
+    def _copy_transcript(self, task, path=None, with_prompt=False):
         target = path or task.filepath
         if not target or not os.path.isfile(target):
             self.notify('文字稿文件不存在（可能已被移动或删除）', 'error')
@@ -816,8 +816,16 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         except OSError as e:
             self.notify(f'读取文字稿失败：{e}', 'error')
             return
-        QGuiApplication.clipboard().setText(text)
-        self.notify(f'已复制文字稿（约 {len(text)} 字），可直接粘贴给 Gemini', 'ok')
+        already_has_prompt = (task.option.convert == 'md_prompt') or text.lstrip().startswith(core.AI_SUMMARY_PROMPT)
+        add_prompt = bool(with_prompt) and not already_has_prompt
+        payload = core.build_ai_summary_payload(text) if add_prompt else text
+        QGuiApplication.clipboard().setText(payload)
+        if add_prompt:
+            self.notify(f'已复制文字稿与 AI 总结提示词（约 {len(payload)} 字），可直接粘贴给 AI', 'ok')
+        elif already_has_prompt:
+            self.notify(f'已复制文字稿（含 AI 总结提示词，约 {len(payload)} 字），可直接粘贴给 AI', 'ok')
+        else:
+            self.notify(f'已复制文字稿（约 {len(payload)} 字）', 'ok')
 
     def _open_file(self, task):
         # 有弹幕版时优先打开弹幕版（弹幕流畅，任何播放器都能看）
@@ -868,7 +876,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         s = self.settings
         if not s.burn_hint_shown and 'burned' in task.extras and task.filepath == task.burned_path:
             task.hint, shown = 'burned', 'burn_hint_shown'
-        elif not s.sub_hint_shown and not task.subs_embedded and any(x not in ('danmaku', 'burned') for x in task.extras):
+        elif getattr(getattr(task, 'option', None), 'kind', None) != 'subtitle' and not s.sub_hint_shown and not task.subs_embedded and any(x not in ('danmaku', 'burned') for x in task.extras):
             task.hint, shown = 'subs', 'sub_hint_shown'
         else:
             return
@@ -989,11 +997,19 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         if task.status in (core.DONE, core.EXISTS):
             m.addAction(ic('play_circle'), '打开文件', lambda: self._open_file(task))
             if task.option.kind == 'subtitle':
+                already_has_prompt = task.option.convert == 'md_prompt'
                 m.addAction(ic('copy'), '复制文字稿', lambda: self._copy_transcript(task))
+                if not already_has_prompt:
+                    m.addAction(ic('sparkle'), '复制文字稿（附 AI 总结提示词）',
+                                lambda: self._copy_transcript(task, with_prompt=True))
                 for extra_path in task.attachments:
-                    if extra_path != task.filepath and extra_path.endswith('.txt'):
-                        m.addAction(ic('copy'), f'复制文字稿（{os.path.basename(extra_path)}）',
+                    if extra_path != task.filepath and extra_path.lower().endswith(('.md', '.txt')):
+                        name = os.path.basename(extra_path)
+                        m.addAction(ic('copy'), f'复制文字稿（{name}）',
                                     lambda p=extra_path: self._copy_transcript(task, p))
+                        if not already_has_prompt:
+                            m.addAction(ic('sparkle'), f'复制文字稿并附提示词（{name}）',
+                                        lambda p=extra_path: self._copy_transcript(task, p, with_prompt=True))
             if task.burned_path and os.path.exists(task.burned_path) and task.filepath and task.filepath != task.burned_path:
                 m.addAction(ic('film'), '打开原视频（不带弹幕）', lambda: os.startfile(task.filepath))
         m.addAction(ic('folder'), '打开所在文件夹',
