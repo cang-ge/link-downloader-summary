@@ -1,6 +1,5 @@
 """Windows GitHub Actions 打包脚本与工作流的离线测试。"""
 import hashlib
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -78,7 +77,10 @@ class WinReleaseBuildTest(unittest.TestCase):
                 for name, data in required.items():
                     z.writestr(name, data)
                 z.writestr(f'{FOLDER_NAME}/_internal/update_repo.txt', b'alice/link-downloader-summary')
-            bwr.verify_portable_zip(with_repo, stamp, expected_repo='alice/link-downloader-summary')
+                z.writestr(f'{FOLDER_NAME}/_internal/release_version.txt', b'2.9.2-summary.3')
+            bwr.verify_portable_zip(with_repo, stamp, expected_repo='alice/link-downloader-summary', expected_version='2.9.2-summary.3')
+            with self.assertRaises(ValueError):
+                bwr.verify_portable_zip(with_repo, stamp, expected_version='2.9.2-summary.9')
 
             with self.assertRaises(ValueError):
                 bwr.verify_portable_zip(zp, 'wrong-stamp')

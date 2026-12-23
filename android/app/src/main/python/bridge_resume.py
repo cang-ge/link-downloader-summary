@@ -20,7 +20,7 @@ def _signature(info, opt):
 def video_resume_token(key, choice):
     from app.history import video_key
     info, opts, idx = results.selection(key, choice)
-    if not info or info.get('is_live') or opts[idx].kind == 'gallery':
+    if not info or info.get('is_live') or opts[idx].kind in ('gallery', 'subtitle'):
         return ''
     row = bridge._history.video_source(key=video_key(info))
     if not row or not row[2]:

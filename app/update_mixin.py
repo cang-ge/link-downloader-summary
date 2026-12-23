@@ -177,9 +177,10 @@ class UpdateMixin:
             fork_repo = app_update.resolve_update_repo(configured_repo)
             if fork_repo:
                 try:
-                    rel = app_update.check('windows', proxy=proxy, repo=fork_repo)
+                    cur = app_update.installed_version()
+                    rel = app_update.check('windows', current=cur, proxy=proxy, repo=fork_repo)
                     if rel and rel['version'] != self.settings.skip_app_version:
-                        self.bridge.log.emit('info', f'软件有新版本 {rel["version"]}（当前 {APP_VERSION}，来源 {fork_repo}）')
+                        self.bridge.log.emit('info', f'软件有新版本 {rel["version"]}（当前 {cur}，来源 {fork_repo}）')
                         self.bridge.app_update.emit(rel)
                 except Exception as e:  # noqa: BLE001
                     self.bridge.log.emit('info', f'检查自建仓库新版本失败：{e}')

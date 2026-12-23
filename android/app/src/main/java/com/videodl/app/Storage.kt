@@ -358,6 +358,8 @@ object Storage {
         "avif" -> "image/avif"
         "mov" -> "video/quicktime"
         "xml" -> "text/xml"
+        "md" -> "text/markdown"
+        "txt" -> "text/plain"
         else -> "application/octet-stream"
     }
 }

@@ -94,6 +94,13 @@ def bundled_update_repo():
                     return norm
         except OSError:
             continue
+    try:
+        from . import _bundled
+        norm = normalize_repo(getattr(_bundled, 'UPDATE_REPO', ''))
+        if norm:
+            return norm
+    except Exception:  # noqa: BLE001
+        pass
     return ''
 
 
@@ -128,9 +135,49 @@ def resolve_update_repo(configured=''):
     """按优先级解析自建更新源：用户配置 > 打包内置 > 非上游 git origin；绝不静默回落到上游。"""
     return normalize_repo(configured) or bundled_update_repo() or git_origin_repo() or ''
 
+_VER_RE = re.compile(r'^\d+(?:\.\d+)*(?:-[A-Za-z0-9.]+)?$')
+
+
+def bundled_release_version():
+    """读取打包期写入的 _internal/release_version.txt（或安卓 _bundled.RELEASE_VERSION）。"""
+    import sys
+    bases = []
+    if getattr(sys, '_MEIPASS', ''):
+        bases.append(sys._MEIPASS)
+    try:
+        from .config import ROOT
+        bases.append(ROOT)
+    except Exception:  # noqa: BLE001
+        pass
+    for base in bases:
+        path = os.path.join(base, 'release_version.txt')
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                ver = f.read().strip().lstrip('vV')
+                if _VER_RE.fullmatch(ver):
+                    return ver
+        except OSError:
+            continue
+    try:
+        from . import _bundled
+        ver = str(getattr(_bundled, 'RELEASE_VERSION', '') or '').strip().lstrip('vV')
+        if _VER_RE.fullmatch(ver):
+            return ver
+    except Exception:  # noqa: BLE001
+        pass
+    return ''
+
+
+def installed_version():
+    """当前运行实例的发行版本号；打包写入 release_version.txt 时优先使用，避免 -summary.N 反复提示更新。"""
+    return bundled_release_version() or APP_VERSION
+
+
 _ASSET = {
     'windows': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*(?:-[A-Za-z0-9.]+)?)-windows(?:-setup\.exe|\.zip)$'),
-    'android': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*)-android\.apk$'),
+    'android': re.compile(r'^LinkDownloader-(\d+(?:\.\d+)*(?:-[A-Za-z0-9.]+)?)-android\.apk$'),
 }
 _PLATFORM_TAGS = {'windows': ('电脑版', 'Windows', 'PC', '桌面版'), 'android': ('安卓版', 'Android', '手机版')}
 GROUPS = ('新功能', '改进', '修复')
@@ -241,11 +288,13 @@ def _opener(proxy=''):
     return urllib.request.build_opener()
 
 
-def check(platform, current=APP_VERSION, timeout=10, proxy='', repo=None):
+def check(platform, current=None, timeout=10, proxy='', repo=None):
     """联网检查。有新版返回 dict（见 parse_release），没有返回 None；网络错误会抛异常，调用方自己决定要不要提示。"""
     target = normalize_repo(repo) if repo is not None else REPO
     if not target:
         raise ValueError('未配置更新源仓库')
+    if current is None:
+        current = installed_version()
     api = f'https://api.github.com/repos/{target}/releases/latest'
     req = urllib.request.Request(api, headers={'User-Agent': 'LinkDownloader-update-check',
                                                'Accept': 'application/vnd.github+json'})

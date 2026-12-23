@@ -947,7 +947,8 @@ class SettingsPanel(ui.Overlay):
         if pending:
             self.core_desc.setText(f'新版本 {pending} 已下载，重启软件后生效。')
             self.update_btn.setText('立即重启')
-        self.about_ver.setText(f'版本 {APP_VERSION} · 解析内核 yt-dlp {ver}')
+        from . import app_update
+        self.about_ver.setText(f'版本 {app_update.installed_version()} · 解析内核 yt-dlp {ver}')
         self._refresh_deno()
 
     def core_downloaded(self, new):
@@ -1209,7 +1210,8 @@ class SettingsPanel(ui.Overlay):
         from . import app_update
         self._section(lay, '软件更新')
         self.app_check_btn = _btn('检查更新', self._check_app)
-        self.app_update_row = self._row(lay, f'当前版本 {APP_VERSION}', '新版本从你配置的 GitHub 更新源仓库获取。用安装包装的可以在软件里直接下载并安装；'
+        cur = app_update.installed_version()
+        self.app_update_row = self._row(lay, f'当前版本 {cur}', '新版本从你配置的 GitHub 更新源仓库获取。用安装包装的可以在软件里直接下载并安装；'
                                         '免安装版下载新的压缩包，解压成一个新的文件夹来用。设置和历史记录都会保留',
                                         self.app_check_btn)
         self.update_repo_edit = QLineEdit(self.s.update_repo)
@@ -1368,11 +1370,15 @@ class SettingsPanel(ui.Overlay):
         elif rel:
             self._app_rel = rel
             self.app_check_btn.setText('查看更新')
-            self.app_update_row.title.setText(f'有新版本 {rel["version"]}（当前 {APP_VERSION}）')
+            from . import app_update
+            cur = app_update.installed_version()
+            self.app_update_row.title.setText(f'有新版本 {rel["version"]}（当前 {cur}）')
             self.win.show_update(rel)
         else:
+            from . import app_update
+            cur = app_update.installed_version()
             self.app_check_btn.setText('检查更新')
-            self.app_update_row.title.setText(f'当前版本 {APP_VERSION} · 已经是最新版')
+            self.app_update_row.title.setText(f'当前版本 {cur} · 已经是最新版')
 
     def _import_legacy(self):
         """2.1 之前的版本把数据放在程序文件夹里：选那个文件夹，把设置、历史、登录信息、头像搬过来。"""

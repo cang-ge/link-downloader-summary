@@ -21,8 +21,36 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ================================================================ 下载进度
+
+private suspend fun copyTranscript(ctx: android.content.Context, task: DownloadTask, vm: MainViewModel, withPrompt: Boolean) {
+    val uri = task.savedUri ?: run { vm.toast("文字稿文件不存在"); return }
+    val res = runCatching {
+        withContext(Dispatchers.IO) {
+            val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: error("无法读取文字稿")
+            val addPrompt = withPrompt && task.option.convert != "md_prompt"
+            val payload = if (addPrompt) PyBridge.aiSummaryPrompt(text) else text
+            payload to addPrompt
+        }
+    }
+    res.onSuccess { (payload, added) ->
+        val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("transcript", payload))
+        val msg = when {
+            added -> "已复制文字稿与 AI 总结提示词（约 ${payload.length} 字）"
+            task.option.convert == "md_prompt" -> "已复制文字稿（含 AI 总结提示词，约 ${payload.length} 字）"
+            else -> "已复制文字稿（约 ${payload.length} 字）"
+        }
+        vm.toast(msg)
+    }.onFailure {
+        vm.toast("读取文字稿失败：${it.message ?: "请检查文件是否存在"}")
+    }
+}
 
 @Composable
 private fun taskStatus(task: DownloadTask): Pair<String, Color> =
@@ -89,6 +117,7 @@ private fun taskDetail(task: DownloadTask) = listOfNotNull(
 @Composable
 internal fun TaskLine(task: DownloadTask, vm: MainViewModel) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     Column(Modifier.padding(top = 10.dp)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(P.border))
         Spacer(Modifier.height(8.dp))
@@ -108,6 +137,13 @@ internal fun TaskLine(task: DownloadTask, vm: MainViewModel) {
                 task.canSkipExtras -> TextButton(onClick = { vm.cancel(task) }) { Text("跳过附件", color = P.text3) }
                 task.cancellable -> RoundIcon(LineIcons.X, { vm.cancel(task) }, size = 32.dp, iconSize = 17.dp)
                 task.active -> Spacer(Modifier.size(32.dp))
+                task.status == TaskStatus.DONE && task.option.kind == "subtitle" -> Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    RoundIcon(LineIcons.Copy, { scope.launch { copyTranscript(ctx, task, vm, false) } }, size = 32.dp, iconSize = 17.dp)
+                    if (task.option.convert != "md_prompt")
+                        RoundIcon(LineIcons.Sparkle, { scope.launch { copyTranscript(ctx, task, vm, true) } }, size = 32.dp, iconSize = 17.dp)
+                    RoundIcon(LineIcons.FileText, { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } },
+                        size = 32.dp, iconSize = 18.dp, tint = P.ok)
+                }
                 task.status == TaskStatus.DONE -> RoundIcon(LineIcons.PlayCircle, { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } },
                     size = 32.dp, iconSize = 19.dp, tint = P.ok)
                 else -> RoundIcon(LineIcons.Refresh, { vm.retry(task) }, size = 32.dp, iconSize = 17.dp)
@@ -181,6 +217,7 @@ private fun ResumeVideo(task: DownloadTask, vm: MainViewModel, compact: Boolean 
 @Composable
 private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     CardBox(padding = 12.dp) {
         Row {
             Box(Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(8.dp)).background(P.subtle)) {
@@ -239,6 +276,14 @@ private fun TaskCard(task: DownloadTask, vm: MainViewModel) {
                 task.canSkipExtras -> OutlineButton("跳过附件") { vm.cancel(task) }
                 task.cancellable -> OutlineButton("取消") { vm.cancel(task) }
                 task.active -> {}
+                task.status == TaskStatus.DONE && task.option.kind == "subtitle" -> {
+                    TextButton(onClick = { vm.removeTask(task) }) { Text("移除", color = P.text3) }
+                    RoundIcon(LineIcons.Copy, { scope.launch { copyTranscript(ctx, task, vm, false) } }, size = 34.dp, iconSize = 17.dp)
+                    if (task.option.convert != "md_prompt")
+                        RoundIcon(LineIcons.Sparkle, { scope.launch { copyTranscript(ctx, task, vm, true) } }, size = 34.dp, iconSize = 17.dp)
+                    RoundIcon(LineIcons.External, { task.savedUri?.let { shareUri(ctx, it, task.mime, vm) } }, size = 34.dp, iconSize = 17.dp)
+                    PrimaryButton("打开", icon = LineIcons.FileText) { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } }
+                }
                 task.status == TaskStatus.DONE -> {
                     TextButton(onClick = { vm.removeTask(task) }) { Text("移除", color = P.text3) }
                     PrimaryButton("打开", icon = LineIcons.PlayCircle) { task.savedUri?.let { openUri(ctx, it, task.mime, vm) } }

@@ -4,7 +4,6 @@ import sys
 import tempfile
 import threading
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -467,3 +466,112 @@ class SubtitleDownloadManagerTest(unittest.TestCase):
             task, _ = self._run_sub_task(info, {}, out_dir=d)
             self.assertEqual(task.status, core.FAILED)
             self.assertIn('没有可用的字幕', task.error)
+
+
+class _FakeAndroidCallback:
+    def __init__(self, cancelled=False):
+        self._cancelled = cancelled
+        self.stages = []
+
+    def on_progress(self, done, total, speed, stage):
+        self.stages.append(stage)
+
+    def is_cancelled(self):
+        return self._cancelled
+
+
+class AndroidTranscriptBridgeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import json
+        cls.json = json
+        bridge_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'android', 'app', 'src', 'main', 'python')
+        if bridge_dir not in sys.path:
+            sys.path.insert(0, bridge_dir)
+        import android_bridge as b
+        import parse_results as results
+        cls.b = b
+        cls.results = results
+
+    def test_phone_options_include_both_transcript_options(self):
+        info = {
+            'id': 'p1',
+            'title': 'PhoneSub',
+            'formats': [{'format_id': 'v1', 'ext': 'mp4', 'height': 720, 'vcodec': 'avc1', 'acodec': 'mp4a.40.2'}],
+            'subtitles': {'zh-Hans': [{'ext': 'srt', 'url': 'https://x/s.srt'}]},
+        }
+        saved = self.b._core
+        self.b._core = core
+        try:
+            _, opts = self.b._phone_options(info)
+        finally:
+            self.b._core = saved
+        sub_opts = [o for o in opts if o.kind == 'subtitle']
+        self.assertEqual([o.convert for o in sub_opts], ['md', 'md_prompt'])
+        self.assertIn('仅文字稿', sub_opts[0].label)
+        self.assertIn('仅文字稿（附 AI 提示词）', sub_opts[1].label)
+
+    def test_android_download_transcript_plain_and_prompt(self):
+        info = {
+            'id': 'BV1p',
+            'title': 'PhoneTranscript',
+            'uploader': 'Bob',
+            'webpage_url': 'https://www.bilibili.com/video/BV1p/?spm_id_from=333&vd_source=zzz',
+            'description': '安卓端简介',
+            'duration': 30,
+            'subtitles': {'zh-Hans': [{'ext': 'srt', 'data': '1\n00:00:01,000 --> 00:00:03,000\n手机端文字稿测试\n'}]},
+        }
+        opts = [
+            core.QualityOption('仅文字稿 · 简中 · MD', '文字稿', 'subtitle', 'subtitle', convert='md'),
+            core.QualityOption('仅文字稿（附 AI 提示词） · 简中 · MD', '文字稿+提示词', 'subtitle_prompt', 'subtitle', convert='md_prompt'),
+        ]
+        key = self.results.remember(video=(info, opts))
+        self.addCleanup(self.results.release_result, key)
+        saved_core = self.b._core
+        self.b._core = core
+        try:
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(core, 'new_ydl', lambda o: _FakeYdl(o, {})), \
+                    mock.patch.object(core, 'fix_hls_subs', lambda _ydl, i, _langs, _opt: i):
+                r_plain = self.json.loads(self.b.download(key, 0, d, _FakeAndroidCallback()))
+                self.assertTrue(r_plain['transcript'])
+                self.assertFalse(r_plain['with_prompt'])
+                with open(r_plain['files'][0], 'r', encoding='utf-8') as f:
+                    plain_body = f.read()
+                self.assertNotIn(core.AI_SUMMARY_PROMPT, plain_body)
+                self.assertIn('# PhoneTranscript', plain_body)
+                self.assertIn('> **简介**：安卓端简介', plain_body)
+                self.assertIn('### 00:01\n\n- 手机端文字稿测试', plain_body)
+
+                r_prompt = self.json.loads(self.b.download(key, 1, d, _FakeAndroidCallback()))
+                self.assertTrue(r_prompt['transcript'])
+                self.assertTrue(r_prompt['with_prompt'])
+                with open(r_prompt['files'][0], 'r', encoding='utf-8') as f:
+                    prompt_body = f.read()
+                self.assertTrue(prompt_body.startswith(core.AI_SUMMARY_PROMPT))
+                self.assertIn('### 00:01\n\n- 手机端文字稿测试', prompt_body)
+        finally:
+            self.b._core = saved_core
+
+    def test_android_ai_summary_prompt_is_idempotent(self):
+        saved_core = self.b._core
+        self.b._core = core
+        try:
+            once = self.b.ai_summary_prompt('# 标题\n\n- 你好')
+            twice = self.b.ai_summary_prompt(once)
+            self.assertTrue(once.startswith(core.AI_SUMMARY_PROMPT))
+            self.assertEqual(once, twice)
+        finally:
+            self.b._core = saved_core
+
+    def test_android_app_check_uses_fork_repo(self):
+        from app import app_update
+        with mock.patch.object(app_update, 'resolve_update_repo', lambda: 'alice/link-downloader-summary'), \
+                mock.patch.object(app_update, 'check', return_value={'version': '2.9.2-summary.3'}) as m:
+            out = self.json.loads(self.b.app_check('2.9.2-summary.2'))
+        m.assert_called_once_with('android', '2.9.2-summary.2', repo='alice/link-downloader-summary')
+        self.assertTrue(out['ok'])
+        self.assertEqual(out['version'], '2.9.2-summary.3')
+        with mock.patch.object(app_update, 'resolve_update_repo', lambda: ''):
+            empty = self.json.loads(self.b.app_check('2.9.2-summary.2'))
+        self.assertEqual(empty, {'ok': True, 'version': ''})

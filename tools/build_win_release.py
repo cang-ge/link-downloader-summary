@@ -112,7 +112,7 @@ def verify_setup_exe(path, stamp):
     notices.check_installer(path)
 
 
-def verify_portable_zip(path, stamp, expected_repo=''):
+def verify_portable_zip(path, stamp, expected_repo='', expected_version=''):
     path = Path(path)
     if not path.is_file() or path.stat().st_size == 0:
         raise ValueError(f'便携版压缩包不存在或为空：{path}')
@@ -140,6 +140,10 @@ def verify_portable_zip(path, stamp, expected_repo=''):
             repo_name = f'{FOLDER_NAME}/_internal/update_repo.txt'
             if not sizes.get(repo_name) or z.read(repo_name).decode('ascii').strip() != expected_repo:
                 raise ValueError(f'便携版压缩包内置更新源仓库不匹配：{path.name}')
+        if expected_version:
+            ver_name = f'{FOLDER_NAME}/_internal/release_version.txt'
+            if not sizes.get(ver_name) or z.read(ver_name).decode('ascii').strip() != expected_version:
+                raise ValueError(f'便携版压缩包内置发行版本号不匹配：{path.name}')
 
 
 def write_sha256sums(files, out_file):
@@ -188,6 +192,7 @@ def build_windows_release(release_ver, out_dir=None, update_repo=''):
         assets = work / 'assets'
         assets.mkdir()
         (assets / 'build-info.txt').write_bytes(stamp.encode('ascii'))
+        (assets / 'release_version.txt').write_bytes(release_ver.encode('ascii'))
         norm_repo = normalize_repo(update_repo)
         expected_repo = norm_repo if norm_repo and norm_repo.lower() != _UPSTREAM_REPO.lower() else ''
         if expected_repo:
@@ -240,7 +245,7 @@ def build_windows_release(release_ver, out_dir=None, update_repo=''):
         make_zip(str(folder), str(portable_zip))
 
         verify_setup_exe(setup_exe, stamp)
-        verify_portable_zip(portable_zip, stamp, expected_repo=expected_repo)
+        verify_portable_zip(portable_zip, stamp, expected_repo=expected_repo, expected_version=release_ver)
         sums_file = write_sha256sums([setup_exe, portable_zip], installer_dir / 'SHA256SUMS.txt')
         return setup_exe, portable_zip, sums_file
 

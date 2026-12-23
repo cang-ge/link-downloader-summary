@@ -201,7 +201,7 @@ private fun QualitySelector(item: VideoItem, vm: MainViewModel) {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, P.borderStrong, RoundedCornerShape(12.dp))
             .clickable { open = true }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(item.options.getOrNull(item.selected)?.let { item.pickedLabel(it, it.short) } ?: "", fontSize = 14.sp, color = P.text,
-                maxLines = if (item.options.getOrNull(item.selected)?.kind == "audio") 3 else 1,
+                maxLines = if (item.options.getOrNull(item.selected)?.kind in listOf("audio", "subtitle")) 3 else 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             LIcon(LineIcons.ChevronDown, P.text3, 18.dp)
         }

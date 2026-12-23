@@ -270,6 +270,7 @@ clip_close = _part_clip.clip_close
 cover = _part_extras.cover
 danmaku_prepare = _part_extras.danmaku_prepare
 _download_subs = _part_extras._download_subs
+ai_summary_prompt = _part_extras.ai_summary_prompt
 
 history_add = _part_history.history_add
 history_item = _part_history.history_item

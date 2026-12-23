@@ -134,5 +134,14 @@ def _download_subs(info, opt, out_dir, callback, size=0):
     return out
 
 
+def ai_summary_prompt(text):
+    """把内置通用 AI 总结提示词拼到文字稿前面（幂等，已有提示词不重复叠加）。"""
+    core = bridge._core
+    raw = str(text or '')
+    if raw.lstrip().startswith(core.AI_SUMMARY_PROMPT):
+        return raw
+    return core.build_ai_summary_payload(raw)
+
+
 # 定义完成后再取共享入口，单独导入本模块也不会拿到一半的定义。
 import android_bridge as bridge  # noqa: E402

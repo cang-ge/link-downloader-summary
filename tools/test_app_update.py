@@ -656,6 +656,46 @@ class DualRepoUpdateTest(unittest.TestCase):
         self.assertEqual(rel['mirror'], '')
         self.assertEqual(rel['mirror_zip'], '')
 
+    def test_installed_version_prevents_repeat_prompt_and_cleans_old_setup(self):
+        from app import update_ui
+        with tempfile.TemporaryDirectory() as d:
+            ver_file = os.path.join(d, 'release_version.txt')
+            with open(ver_file, 'w', encoding='utf-8') as f:
+                f.write('2.9.2-summary.2\n')
+            with mock.patch.object(sys, '_MEIPASS', d, create=True):
+                self.assertEqual(app_update.bundled_release_version(), '2.9.2-summary.2')
+                self.assertEqual(app_update.installed_version(), '2.9.2-summary.2')
+                same = {'assets': [{'name': 'LinkDownloader-2.9.2-summary.2-windows-setup.exe', 'browser_download_url': 'https://x/s.exe'}]}
+                newer = {'assets': [{'name': 'LinkDownloader-2.9.2-summary.3-windows-setup.exe', 'browser_download_url': 'https://x/s.exe'}]}
+                self.assertIsNone(app_update.parse_release(same, 'windows', app_update.installed_version(), repo='alice/link-downloader-summary'))
+                self.assertEqual(app_update.parse_release(newer, 'windows', app_update.installed_version(), repo='alice/link-downloader-summary')['version'], '2.9.2-summary.3')
+                dl_dir = os.path.join(d, 'updates')
+                os.makedirs(dl_dir)
+                old_exe = os.path.join(dl_dir, 'LinkDownloader-2.9.2-summary.2-windows-setup.exe')
+                new_exe = os.path.join(dl_dir, 'LinkDownloader-2.9.2-summary.3-windows-setup.exe')
+                for p in (old_exe, new_exe):
+                    open(p, 'wb').close()
+                with mock.patch.object(update_ui, 'UPDATE_DIR', dl_dir):
+                    update_ui.clean_downloads()
+                self.assertFalse(os.path.exists(old_exe))
+                self.assertTrue(os.path.exists(new_exe))
+
+    def test_android_release_supports_summary_suffix(self):
+        data = {
+            'html_url': 'https://github.com/alice/link-downloader-summary/releases/tag/v2.9.2-summary.3',
+            'assets': [{
+                'name': 'LinkDownloader-2.9.2-summary.3-android.apk',
+                'browser_download_url': 'https://example.com/app.apk',
+                'size': 50000,
+                'digest': 'sha256:' + 'dd' * 32,
+            }],
+        }
+        rel = app_update.parse_release(data, 'android', '2.9.2-summary.2', repo='alice/link-downloader-summary')
+        self.assertIsNotNone(rel)
+        self.assertEqual(rel['version'], '2.9.2-summary.3')
+        self.assertEqual(rel['mirror'], '')
+        self.assertIsNone(app_update.parse_release(data, 'android', '2.9.2-summary.3', repo='alice/link-downloader-summary'))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)

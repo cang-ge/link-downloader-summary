@@ -363,7 +363,7 @@ internal fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: (
             if (section == "help") HelpContent(vm)
             if (section == "about") SettingsGroup {
                 val rel = vm.appRelease
-                SettingsRow(LineIcons.Info, "版本", "链接解析下载器 ${vm.appVersion}" +
+                SettingsRow(LineIcons.Info, "版本", "Retrieve ${vm.appVersion}" +
                         (if (vm.appCheckStatus.isNotEmpty()) " · ${vm.appCheckStatus}" else "") +
                         (if (rel == null) "\n点击检查新版本" else "\n点击查看新版本"),
                     subtitleColor = if (rel != null) P.accent else null,
@@ -378,8 +378,12 @@ internal fun SettingsScreen(vm: MainViewModel, chooseAvatar: () -> Unit, back: (
                     onClick = { copyQq(ctx, vm) }) {
                     Text("复制群号", color = P.accent, fontSize = 14.sp)
                 }
-                SettingsRow(LineIcons.Github, "GitHub 项目主页", "更新说明、电脑版下载和源代码", subtitleIsTip = true,
+                SettingsRow(LineIcons.Github, "GitHub 项目主页", "自建版更新说明、双端下载和源代码", subtitleIsTip = true,
                     onClick = { openWeb(ctx, GITHUB_URL) }) {
+                    LIcon(LineIcons.External, P.text3, 18.dp)
+                }
+                SettingsRow(LineIcons.Github, "上游原项目主页", "只读查看上游 MoyerZhang-Claude/link-downloader 动态", subtitleIsTip = true,
+                    onClick = { openWeb(ctx, UPSTREAM_GITHUB_URL) }) {
                     LIcon(LineIcons.External, P.text3, 18.dp)
                 }
                 SettingsRow(LineIcons.Heart, "致谢与开源许可", "yt-dlp、PanDL、FFmpeg、界面字体等", subtitleIsTip = true, divider = false,

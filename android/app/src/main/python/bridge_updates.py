@@ -62,11 +62,13 @@ def core_reset():
 
 
 def app_check(current):
-    """GitHub 上有没有比 current 新的安卓版。返回 {ok, version, page, download, notes, sections, published, size…}
-    （见 app_update.parse_release）；没有新版时 version 为空。"""
+    """GitHub 上有没有比 current 新的安卓版（只查自建仓库，绝不回落上游）。"""
     from app import app_update
+    repo = app_update.resolve_update_repo()
+    if not repo:
+        return json.dumps({'ok': True, 'version': ''})
     try:
-        rel = app_update.check('android', current)
+        rel = app_update.check('android', current or app_update.installed_version(), repo=repo)
     except Exception as e:  # noqa: BLE001
         return json.dumps({'ok': False, 'error': bridge._net_error(e)})
     return json.dumps({'ok': True, **(rel or {'version': ''})})

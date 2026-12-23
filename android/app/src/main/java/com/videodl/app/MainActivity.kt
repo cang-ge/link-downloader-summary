@@ -28,7 +28,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-const val GITHUB_URL = "https://github.com/MoyerZhang-Claude/link-downloader"
+const val GITHUB_URL = "https://github.com/cang-ge/link-downloader-summary"
+const val UPSTREAM_GITHUB_URL = "https://github.com/MoyerZhang-Claude/link-downloader"
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
@@ -107,9 +108,25 @@ class MainActivity : ComponentActivity() {
 }
 
 fun openUri(ctx: Context, uri: Uri, mime: String, vm: MainViewModel) {
-    runCatching {
+    val opened = runCatching {
         ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-    }.onFailure { vm.toast("没有能打开这个文件的应用") }
+    }.isSuccess
+    if (opened) return
+    if (mime == "text/markdown") {
+        val fallback = runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/plain").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }.isSuccess
+        if (fallback) return
+    }
+    vm.toast("没有能打开这个文件的应用")
+}
+
+fun shareUri(ctx: Context, uri: Uri, mime: String, vm: MainViewModel) {
+    runCatching {
+        val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        ctx.startActivity(Intent.createChooser(send, "发送文字稿到…"))
+    }.onFailure { vm.toast("没有可分享的目标应用") }
 }
 
 fun openWeb(ctx: Context, url: String) {

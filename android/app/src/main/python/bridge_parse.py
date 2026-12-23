@@ -269,7 +269,7 @@ def _video_result(info, url, s, logger, probe=True):
         'images': [[it['i'], it['thumb'], it['live'], it['url']] for it in core.gallery_items(info)]
         if core.is_gallery(info) else [],
         'options': [{'choice': _choice(o), 'label': o.label, 'tag': o.tag, 'kind': o.kind, 'size': o.size, 'res': o.res,
-                     'preview': o.preview,
+                     'preview': o.preview, 'convert': o.convert,
                      'streams': len(o.streams), 'direct': direct_media.candidate(info, o), 'save': bridge._GALLERY_SAVE.get(o.format, '')} for o in options],
     }
 

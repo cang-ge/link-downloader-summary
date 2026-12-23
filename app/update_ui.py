@@ -82,8 +82,8 @@ def clean_downloads():
     except OSError:
         return
     for name in names:
-        m = re.match(r'LinkDownloader-(\d+(?:\.\d+)*)-windows-setup\.exe(\.(?:\d+\.)?part)?$', name)
-        if m and (m.group(2) or app_update._norm(m.group(1)) <= app_update._norm(APP_VERSION)):
+        m = re.match(r'LinkDownloader-(\d+(?:\.\d+)*(?:-[A-Za-z0-9.]+)?)-windows-setup\.exe(\.(?:\d+\.)?part)?$', name)
+        if m and (m.group(2) or app_update._norm(m.group(1)) <= app_update._norm(app_update.installed_version())):
             try:
                 os.remove(os.path.join(UPDATE_DIR, name))
             except OSError:
@@ -114,7 +114,7 @@ class UpdateHint(ui._HoverButton):
     def set_version(self, version):
         self.version = version
         self.setText(f'新版本 {version} · 查看')        # 文字是自己画的；这里设上是给读屏软件 / 界面自动化用的
-        self.setToolTip(f'{APP_NAME} 有新版本 {version}（当前 {APP_VERSION}），点这里查看更新内容')
+        self.setToolTip(f'{APP_NAME} 有新版本 {version}（当前 {app_update.installed_version()}），点这里查看更新内容')
         self.update()
 
     def set_collapsed(self, on):
@@ -205,7 +205,7 @@ class UpdateDialog(ui.Dialog):
         self._busy = False
         self.title.setWordWrap(False)
         self.head.insertWidget(0, ui.Spark(30))
-        bits = [f'当前基线 {APP_VERSION}', f'上游 {app_update.UPSTREAM_REPO}'] if self.upstream_only else [f'当前 {APP_VERSION}']
+        bits = [f'当前基线 {APP_VERSION}', f'上游 {app_update.UPSTREAM_REPO}'] if self.upstream_only else [f'当前 {app_update.installed_version()}']
         if fmt_date(rel.get('published')):
             bits.append(f'发布于 {fmt_date(rel["published"])}')
         if not self.upstream_only and rel.get('size'):

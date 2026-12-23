@@ -12,6 +12,9 @@ datas.append((os.path.join(work, 'assets', 'build-info.txt'), '.'))
 _update_repo = os.path.join(work, 'assets', 'update_repo.txt')
 if os.path.isfile(_update_repo):
     datas.append((_update_repo, '.'))
+_release_ver = os.path.join(work, 'assets', 'release_version.txt')
+if os.path.isfile(_release_ver):
+    datas.append((_release_ver, '.'))
 datas += [(os.path.join('notices', name + '.txt'), 'notices') for name in ('common', 'windows')]
 with open(os.path.join(work, 'ytdlp_version.txt'), 'w', encoding='utf-8') as _f:
     _f.write(_ytv.__version__)

@@ -1,7 +1,9 @@
 """排队选择、下载、续传与重试。"""
+import glob
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 import parse_results as results
@@ -31,6 +33,8 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
         return json.dumps({'error': '所选格式已失效，请重新解析'}, ensure_ascii=False)
     opt = options[index]
     os.makedirs(out_dir, exist_ok=True)
+    if opt.kind == 'subtitle':
+        return _download_transcript(info, opt, options, index, out_dir, callback)
     if opt.kind == 'gallery':
         chosen = tuple(int(x) for x in str(pick or '').split(',') if x.strip().isdigit()) or None
         try:
@@ -140,6 +144,117 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                            'ext': ext or 'mp4', 'nodes': nodes, 'extractAudio': cand.convert == 'm4a',
                            **({'gif': cand.limit} if cand.convert == 'gif' else {})}, ensure_ascii=False)
     return json.dumps({'error': core.friendly_error(first_error, info.get('webpage_url'))[0]}, ensure_ascii=False)
+
+
+def _read_subtitle_file(path):
+    with open(path, 'rb') as fp:
+        data = fp.read()
+    for enc in ('utf-8-sig', 'utf-8', 'gb18030'):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode('utf-8', 'replace')
+
+
+def _inline_subtitle_text(source, lang):
+    for bucket in ('subtitles', 'automatic_captions'):
+        for sub in (source.get(bucket) or {}).get(lang) or []:
+            if isinstance(sub, dict) and isinstance(sub.get('data'), str) and sub['data'].strip():
+                return sub['data']
+    return ''
+
+
+def _download_transcript(info, opt, options, index, out_dir, callback):
+    """安卓端仅下载字幕并清洗为 Markdown 文字稿（可选附 AI 总结提示词），不下载音视频。"""
+    core = bridge._core
+    human, autos = core.pick_subtitles(info, 'zh_orig')
+    if not (human or autos):
+        return json.dumps({'error': '这个视频没有可用的字幕'}, ensure_ascii=False)
+    callback.on_progress(0, 0, 0, '正在获取文字稿')
+    langs = human + autos
+    collected = []
+    try:
+        with tempfile.TemporaryDirectory(dir=out_dir, prefix='.vd_sub_') as tmp_dir:
+            o = dict(core.base_options(bridge._settings(), core._Logger()))
+            o.update({
+                'vd_cancel_http': callback.is_cancelled,
+                'socket_timeout': 15,
+                'retries': 2,
+                'fragment_retries': 2,
+                'skip_download': True,
+                'writesubtitles': True,
+                'writeautomaticsub': bool(autos),
+                'subtitleslangs': langs,
+                'subtitlesformat': 'srt/vtt/best',
+                'ignoreerrors': True,
+                'overwrites': True,
+                'outtmpl': {'default': os.path.join(tmp_dir, 'sub').replace('%', '%%') + '.%(ext)s'},
+            })
+            with core.new_ydl(o) as ydl:
+                source = core.fix_hls_subs(ydl, info, human, opt)
+                result = ydl.process_ie_result(dict(source), download=True) or {}
+            if callback.is_cancelled():
+                return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
+            req_subs = {}
+            for item in [result, *(result.get('requested_downloads') or [])]:
+                if isinstance(item, dict):
+                    for lang, sub in (item.get('requested_subtitles') or {}).items():
+                        if isinstance(sub, dict) and sub.get('filepath'):
+                            req_subs.setdefault(lang, sub['filepath'])
+            for lang in langs:
+                raw = ''
+                fp = req_subs.get(lang)
+                if fp and os.path.isfile(fp):
+                    raw = _read_subtitle_file(fp)
+                else:
+                    matches = sorted(glob.glob(os.path.join(tmp_dir, f'sub.{glob.escape(lang)}.*')))
+                    file_match = next((p for p in matches if os.path.isfile(p)), '')
+                    raw = _read_subtitle_file(file_match) if file_match else _inline_subtitle_text(source, lang)
+                if raw.strip():
+                    collected.append((lang, raw))
+    except Exception as e:  # noqa: BLE001
+        if callback.is_cancelled():
+            return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
+        return json.dumps({'error': core.friendly_error(e, info.get('webpage_url'))[0]}, ensure_ascii=False)
+    if callback.is_cancelled():
+        return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
+    if not collected:
+        return json.dumps({'error': '文字稿下载失败，请检查网络或登录后重试'}, ensure_ascii=False)
+    with_prompt = (opt.convert == 'md_prompt')
+    written = []
+    for lang, raw in collected:
+        cleaned = core.format_transcript(
+            raw,
+            title=info.get('title') or info.get('id') or '',
+            uploader=info.get('uploader') or info.get('channel') or '',
+            url=info.get('webpage_url') or '',
+            duration=info.get('duration') or 0,
+            lang_label=core.sub_name(lang, lang in autos),
+            description=info.get('description') or '',
+        )
+        if with_prompt:
+            cleaned = core.build_ai_summary_payload(cleaned)
+        dest = os.path.join(out_dir, f'transcript.{lang}.md')
+        with open(dest, 'w', encoding='utf-8', newline='\n') as fp:
+            fp.write(cleaned)
+        written.append((lang, dest))
+    first_lang, first_path = written[0]
+    return json.dumps({
+        'files': [first_path],
+        'transcript': True,
+        'with_prompt': with_prompt,
+        'lang': first_lang,
+        'extra_files': [{'path': p, 'lang': lang} for lang, p in written[1:]],
+        'subs': [],
+        'title': info.get('title') or info.get('id') or '',
+        'tag': opt.tag,
+        'index': index,
+        'choice': _choice(opt),
+        'fallback': '',
+        'ext': 'md',
+        'nodes': [],
+    }, ensure_ascii=False)
 
 
 def _fixed_quality(info):

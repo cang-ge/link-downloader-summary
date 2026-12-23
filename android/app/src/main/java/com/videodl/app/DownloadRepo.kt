@@ -268,8 +268,9 @@ object DownloadRepo {
         wantDanmaku && item.danmaku && item.options.getOrNull(index)?.kind == "video"
 
     fun enqueue(item: VideoItem, index: Int, section: Pair<Double, Double>? = null): Boolean {
-        val task = DownloadTask(ids.getAndIncrement(), item, index, willBurn(item, index), wantCover, section)
-        if (item.options.getOrNull(index)?.kind == "gallery") task.pick = item.pick?.sorted()
+        val optKind = item.options.getOrNull(index)?.kind
+        val task = DownloadTask(ids.getAndIncrement(), item, index, willBurn(item, index), wantCover && optKind != "subtitle", section)
+        if (optKind == "gallery") task.pick = item.pick?.sorted()
         if (tasks.any { it.duplicates(task) } || !PyBridge.retain(task.parseKey)) return false
         task.cloudAccount = cloudAccount
         val initial = task.newJob()
@@ -496,6 +497,10 @@ object DownloadRepo {
                         saveGallery(task, r, files, stop)
                         return@withPermit
                     }
+                    if (r.optBoolean("transcript")) {
+                        saveTranscript(task, r, files, stop)
+                        return@withPermit
+                    }
                     var ext = r.optString("ext", "mp4")
                     var mergeNote = ""
                     var output = if (files.size == 2) {
@@ -703,6 +708,54 @@ object DownloadRepo {
                 }
             }
         }
+    }
+
+    /** 纯文字稿（Markdown）：按是否附提示词加 [AI提示词] 后缀，存到下载目录，支持多语言并独立记入历史。 */
+    private suspend fun VideoSlots.Permit.saveTranscript(task: DownloadTask, r: org.json.JSONObject, files: List<File>, stop: () -> Boolean) {
+        val tree = Storage.tree(app)
+        beforeSaving(tree != null, stop)
+        setStatus(task, TaskStatus.SAVING)
+        val withPrompt = r.optBoolean("with_prompt")
+        val baseName = Storage.safeName(r.getString("title")) + if (withPrompt) " [AI提示词]" else ""
+        val extraArr = r.optJSONArray("extra_files")
+        val multi = (extraArr?.length() ?: 0) > 0
+        val primaryLang = r.optString("lang")
+        val primaryFile = files[0]
+        val primaryName = if (multi && primaryLang.isNotEmpty()) "$baseName.$primaryLang.md" else "$baseName.md"
+        task.mime = Storage.mimeOf("md")
+        if (tree != null) checkTreeRequest(task)
+        val saved = Storage.saveMedia(app, primaryFile, primaryName, task.mime, tree, stop)
+        val outputs = mutableListOf(SavedOutput.capture(app, saved, "main", "md"))
+        var total = primaryFile.length()
+        for (i in 0 until (extraArr?.length() ?: 0)) {
+            if (stop()) throw CancellationException("已取消")
+            val obj = extraArr!!.getJSONObject(i)
+            val ef = File(obj.getString("path"))
+            val lang = obj.optString("lang")
+            val ename = if (lang.isNotEmpty()) "$baseName.$lang.md" else "$baseName.${i + 2}.md"
+            val extraSaved = Storage.saveMedia(app, ef, ename, task.mime, tree, stop)
+            outputs += SavedOutput.capture(app, extraSaved, "subtitle", "md")
+            total += ef.length()
+        }
+        val where = "「${Storage.describe(app)}」"
+        val usedChoice = r.getString("choice")
+        task.outputs = outputs
+        task.historyId = runCatching { PyBridge.historyAdd(task.parseKey, usedChoice, saved.uri.toString(), total, outputs, "") }.getOrDefault(0L)
+        finishAttempt(task)
+        withContext(Dispatchers.Main) {
+            task.savedWhere = where
+            task.savedTag = r.getString("tag")
+            task.savedUri = saved.uri
+            task.done = total
+            task.total = total
+            task.subHint = false
+            task.progress = 1f
+            PyBridge.release(task.parseKey)
+            task.status = TaskStatus.DONE
+            onMessage?.invoke("✓ 已保存文字稿到$where")
+            task.deliver({ (app as LinkApplication).cloud.uploadTask(it) }, onDone)
+        }
+        Notifier.done(app, task)
     }
 
     /** 图文帖：图片（和实况视频）存进相册的「链接解析下载器/<标题>」文件夹；只有一张图时直接放在「链接解析下载器」里 */

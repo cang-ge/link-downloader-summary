@@ -1,4 +1,4 @@
-name: Windows 自动打包发布
+name: Windows & Android 自动打包发布
 
 on:
   push:
@@ -21,7 +21,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: windows-release-${{ github.ref }}
+  group: dual-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -29,6 +29,9 @@ jobs:
     name: 构建 Windows 安装包与便携版
     runs-on: windows-latest
     timeout-minutes: 45
+    outputs:
+      release_tag: ${{ steps.win_ver.outputs.release_tag }}
+      release_ver: ${{ steps.win_ver.outputs.release_ver }}
     steps:
       - uses: actions/checkout@v7
 
@@ -94,11 +97,12 @@ jobs:
 
       - name: 打包前关键测试
         run: |
-          python -X utf8 tools/test_core_offline.py TranscriptFormatTest SummaryOptionTest SubtitleDownloadManagerTest WinReleaseBuildTest
+          python -X utf8 tools/test_core_offline.py TranscriptFormatTest SummaryOptionTest SubtitleDownloadManagerTest AndroidTranscriptBridgeTest WinReleaseBuildTest
           python -X utf8 tools/test_app_update.py
           python -X utf8 tools/test_consistency.py
 
       - name: 解析版本并执行 Windows 打包
+        id: win_ver
         shell: pwsh
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -115,34 +119,204 @@ jobs:
             $tag = "v$ver"
           }
           $cleanVer = $ver -replace '^[vV]', ''
-          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "RELEASE_VER=$cleanVer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Building release version=$cleanVer tag=$tag"
+          "release_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "release_ver=$cleanVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Building Windows release version=$cleanVer tag=$tag"
           python -X utf8 tools/build_win_release.py --version "$cleanVer" --out-dir dist/release --update-repo "${{ github.repository }}"
 
-      - name: 上传构建产物 (Artifacts)
+      - name: 上传 Windows 构建产物
         uses: actions/upload-artifact@v4
         with:
-          name: LinkDownloader-${{ env.RELEASE_VER }}-windows
-          path: dist/release/installer/*
+          name: LinkDownloader-${{ steps.win_ver.outputs.release_ver }}-windows
+          path: |
+            dist/release/installer/*.exe
+            dist/release/installer/*.zip
           retention-days: 30
 
+  build-android:
+    name: 构建 Android 正式版 APK (Retrieve)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: pan/go.mod
+          cache-dependency-path: pan/go.sum
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: 安装编译引擎指定的 NDK
+        run: |
+          ndk=$(awk -F'"' '/^    ndkVersion = "/ { print $2 }' android/app/build.gradle.kts)
+          test -n "$ndk"
+          test -d "$ANDROID_HOME/ndk/$ndk" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk"
+
+      - name: 写入可选的 Telegram 内置凭据
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          if echo "$TG_API_ID" | grep -Eq '^[1-9][0-9]*$' && echo "$TG_API_HASH" | grep -Eq '^[0-9a-fA-F]{32}$'; then
+            mkdir -p pan/internal/provider/telegram/builtin
+            printf 'api_id=%s\napi_hash=%s' "$TG_API_ID" "$TG_API_HASH" > pan/internal/provider/telegram/builtin/api.txt
+            echo '已写入 Telegram 内置 API 凭据'
+          else
+            echo '未配置 TG_API_ID / TG_API_HASH Secrets，跳过内置凭据'
+          fi
+
+      - name: 解析版本号与 versionCode
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+          ref_type = os.environ.get('GITHUB_REF_TYPE', '')
+          ref_name = os.environ.get('GITHUB_REF_NAME', '')
+          inp = (os.environ.get('INPUT_VERSION') or '').strip()
+          if ref_type == 'tag':
+              raw = ref_name
+          elif inp:
+              raw = inp
+          else:
+              init = pathlib.Path('app/__init__.py').read_text(encoding='utf-8')
+              raw = re.search(r"^APP_VERSION\s*=\s*'([^']+)'", init, re.M).group(1)
+          clean = raw.lstrip('vV')
+          tag = raw if raw.startswith(('v', 'V')) else f'v{clean}'
+          gradle = pathlib.Path('android/app/build.gradle.kts').read_text(encoding='utf-8')
+          base_vc = int(re.search(r'^\s*versionCode\s*=\s*(\d+)\s*$', gradle, re.M).group(1))
+          m = re.search(r'-summary\.(\d+)$', clean)
+          vc = base_vc * 100 + int(m.group(1)) if m else base_vc * 100
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write(f'release_tag={tag}\n')
+              out.write(f'release_ver={clean}\n')
+              out.write(f'version_code={vc}\n')
+          print(f'Android build version={clean} tag={tag} versionCode={vc}')
+          PY
+
+      - name: 运行 Android 单元测试
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+
+      - name: 准备正式签名密钥与构建标记
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RELEASE_VER: ${{ steps.ver.outputs.release_ver }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo '缺少 Secret: ANDROID_KEYSTORE_BASE64'; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo '缺少 Secret: ANDROID_KEYSTORE_PASSWORD'; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo '缺少 Secret: ANDROID_KEY_ALIAS'; exit 1; }
+          test -n "$ANDROID_KEY_PASSWORD" || { echo '缺少 Secret: ANDROID_KEY_PASSWORD'; exit 1; }
+          mkdir -p "$RUNNER_TEMP/keystore" "$RUNNER_TEMP/android-release/assets"
+          python3 - <<'PY'
+          import base64, os, pathlib
+          ks = pathlib.Path(os.environ['RUNNER_TEMP']) / 'keystore' / 'retrieve-release.p12'
+          ks.write_bytes(base64.b64decode(os.environ['ANDROID_KEYSTORE_BASE64'].strip()))
+          props = pathlib.Path(os.environ['RUNNER_TEMP']) / 'keystore' / 'keystore.properties'
+          props.write_text(
+              f"storeFile={ks.name}\n"
+              f"storePassword={os.environ['ANDROID_KEYSTORE_PASSWORD']}\n"
+              f"keyAlias={os.environ['ANDROID_KEY_ALIAS']}\n"
+              f"keyPassword={os.environ['ANDROID_KEY_PASSWORD']}\n",
+              encoding='utf-8',
+          )
+          PY
+          STAMP="${GITHUB_SHA} $(date -u +%Y-%m-%dT%H:%M:%SZ) ${RELEASE_VER}"
+          printf '%s' "$STAMP" > "$RUNNER_TEMP/android-release/assets/build-info.txt"
+          echo "BUILD_STAMP=$STAMP" >> "$GITHUB_ENV"
+
+      - name: 编译并签名 Retrieve APK
+        working-directory: android
+        run: |
+          ./gradlew :app:assembleRelease --no-daemon --console=plain \
+            -PldReleaseDir="$RUNNER_TEMP/android-release" \
+            -PldKeystoreProps="$RUNNER_TEMP/keystore/keystore.properties" \
+            -PldVersionName="${{ steps.ver.outputs.release_ver }}" \
+            -PldVersionCode="${{ steps.ver.outputs.version_code }}" \
+            -PldUpdateRepo="${{ github.repository }}"
+
+      - name: 校验 APK 完整性与签名文件
+        env:
+          RELEASE_VER: ${{ steps.ver.outputs.release_ver }}
+        run: |
+          mkdir -p dist/android
+          APK_SRC="$RUNNER_TEMP/android-release/apk/outputs/apk/release/app-release.apk"
+          APK_DST="dist/android/LinkDownloader-${RELEASE_VER}-android.apk"
+          cp "$APK_SRC" "$APK_DST"
+          python3 - "$APK_DST" "$BUILD_STAMP" <<'PY'
+          import re, sys, zipfile
+          apk, stamp = sys.argv[1], sys.argv[2]
+          required = ['AndroidManifest.xml', 'classes.dex', 'lib/arm64-v8a/libpanengine.so', 'assets/build-info.txt']
+          with zipfile.ZipFile(apk) as z:
+              sizes = {f.filename: f.file_size for f in z.infolist()}
+              missing = [n for n in required if not sizes.get(n)]
+              if missing:
+                  raise SystemExit(f'APK 缺少必要文件: {missing}')
+              if not any(re.fullmatch(r'META-INF/[^/]+\.(RSA|EC|DSA)', n) and s for n, s in sizes.items()):
+                  raise SystemExit('APK 缺少 v1 签名文件')
+              if z.read('assets/build-info.txt').decode('ascii') != stamp:
+                  raise SystemExit('APK build-info.txt 不匹配')
+              if z.testzip() is not None:
+                  raise SystemExit('APK ZIP 校验损坏')
+          print(f'Verified signed APK: {apk}')
+          PY
+
+      - name: 上传 Android 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinkDownloader-${{ steps.ver.outputs.release_ver }}-android
+          path: dist/android/*.apk
+          retention-days: 30
+
+  publish-release:
+    name: 汇总校验并发布 GitHub Release
+    needs: [build-windows, build-android]
+    if: github.ref_type == 'tag' || inputs.publish_release == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 下载 Windows 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: LinkDownloader-${{ needs.build-windows.outputs.release_ver }}-windows
+          path: release-assets
+
+      - name: 下载 Android 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: LinkDownloader-${{ needs.build-windows.outputs.release_ver }}-android
+          path: release-assets
+
+      - name: 生成统一 SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum *.exe *.zip *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: 创建或更新 GitHub Release
-        if: github.ref_type == 'tag' || inputs.publish_release == true
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build-windows.outputs.release_tag }}
         run: |
-          $assets = @(Get-ChildItem -Path 'dist/release/installer' -File | Select-Object -ExpandProperty FullName)
-          if (-not $assets.Count) {
-            throw 'dist/release/installer 目录下没有找到打包产物'
-          }
-          gh release view "$env:RELEASE_TAG" *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload "$env:RELEASE_TAG" @assets --clobber
-          } else {
-            gh release create "$env:RELEASE_TAG" @assets --title "LinkDownloader $env:RELEASE_TAG (Windows)" --generate-notes
-          }
-          if ($LASTEXITCODE -ne 0) {
-            throw "gh release 失败，退出码 $LASTEXITCODE"
-          }
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --title "Retrieve $RELEASE_TAG (Windows & Android)" \
+              --generate-notes
+          fi

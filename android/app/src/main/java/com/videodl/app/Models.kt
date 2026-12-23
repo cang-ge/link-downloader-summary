@@ -15,7 +15,8 @@ data class CoreInfo(val version: String, val bundled: String, val downloaded: St
 
 /** save：图文的存法（图片 + 视频 / 动态照片 / 只要图片），别的选项是空的 */
 data class QualityOpt(val label: String, val tag: String, val kind: String, val size: Long, val res: Int, val streams: Int,
-                      val save: String = "", val choice: String = "", val direct: Boolean = false, val preview: Boolean = false) {
+                      val save: String = "", val choice: String = "", val direct: Boolean = false, val preview: Boolean = false,
+                      val convert: String = "") {
     /** 卡片上那一行窄，放不下全部：知道大小时不写码率（大小更要紧，展开的列表里都写着） */
     val short get() = if (size > 0) label.split(" · ").filterNot { it.endsWith("bps") }.joinToString(" · ") else label
 }

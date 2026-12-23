@@ -64,7 +64,7 @@ def _phone_options(info):
     main = [f for f in formats if f.get(bridge._CONTAINER) != 'webm']
     # MP4 只能装 AAC：合并视频只用 AAC 音轨；没有 AAC 时不限制（如单文件视频的网站）
     aac_only = _is_aac if any(_is_aac(f) and f.get('vcodec') == 'none' for f in formats) else None
-    options = core.build_options({**info, 'formats': main}, bridge._codec_pref, merge_audio=aac_only, hdr=bridge._show_hdr)
+    options = core.build_options({**info, 'formats': main}, bridge._codec_pref, merge_audio=aac_only, hdr=bridge._show_hdr, sub_langs='zh_orig')
     # VP9（WebM）另列：2K / 4K 和 AV1 并列给用户选（VP9 码率更高、文件更大）；
     # 1080p 及以下已有 H.264，只在这一档没有别的选择、或者编码偏好该选 VP9 时才列
     vp9_formats = _only_audio([f for f in formats if f.get(bridge._CONTAINER) == 'webm' or f.get('vcodec') == 'none'], _is_opus)
@@ -120,7 +120,7 @@ _GALLERY_SAVE = {'gallery+live': '图片 + 视频', 'gallery+motion': '动态照
 def _usable(info, opt):
     """手机端能处理的选项：不需要 ffmpeg 转换（转 GIF 由 Kotlin 的 GifMaker 做），且两条流都能被系统合并。"""
     if opt.convert:
-        return opt.convert in ('gif', 'm4a')
+        return opt.convert in ('gif', 'm4a', 'md', 'md_prompt')
     if len(opt.streams) == 1:
         return True
     fmts = {f.get('format_id'): f for f in info.get('formats') or []}

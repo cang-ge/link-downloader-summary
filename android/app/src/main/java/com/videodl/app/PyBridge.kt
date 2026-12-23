@@ -194,6 +194,7 @@ object PyBridge {
     /** 只查有没有新内核，不下载：{ok, latest, newer} */
     fun coreLatest(channel: String): JSONObject = JSONObject(module.callAttr("core_latest", channel).toString())
     fun coreReset(): JSONObject = JSONObject(module.callAttr("core_reset").toString())
+    fun aiSummaryPrompt(text: String): String = module.callAttr("ai_summary_prompt", text).toString()
     fun appCheck(current: String): JSONObject = JSONObject(module.callAttr("app_check", current).toString())
     /** 下载新版安装包到 dir 并核对：{path} 或 {error, cancelled, bad}。rel：appCheck 的原文；mirror=false：只从 GitHub 下 */
     fun appDownload(rel: String, dir: String, cb: DownloadCallback, mirror: Boolean): JSONObject =

@@ -11,6 +11,10 @@ plugins {
 // 一键打包用独立目录，避免复用上次的 APK 和引擎。
 val releaseDir = providers.gradleProperty("ldReleaseDir").orNull?.let { file(it) }
 releaseDir?.let { layout.buildDirectory.set(it.resolve("apk")) }
+val ldVersionName = providers.gradleProperty("ldVersionName").orNull?.trim()?.takeIf { it.isNotEmpty() }
+val ldVersionCode = providers.gradleProperty("ldVersionCode").orNull?.trim()?.toIntOrNull()
+val ldUpdateRepo = providers.gradleProperty("ldUpdateRepo").orNull?.trim().orEmpty()
+val ldKeystoreProps = providers.gradleProperty("ldKeystoreProps").orNull?.trim()?.takeIf { it.isNotEmpty() }
 
 android {
     namespace = "com.videodl.app"
@@ -18,11 +22,13 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "com.videodl.app"
+        applicationId = "com.cangge.retrieve"
         minSdk = 29                 // Android 10+：可以免权限写入「下载」文件夹
         targetSdk = 36
         versionCode = 24
         versionName = "2.9.2"
+        ldVersionCode?.let { versionCode = it }
+        ldVersionName?.let { versionName = it }
         ndk {
             abiFilters += listOf("arm64-v8a")     // 手机基本都是 arm64，只打这一种，安装包小一半
         }
@@ -30,7 +36,7 @@ android {
 
     // 正式签名：密钥放在项目外层的「签名密钥」文件夹（不在 android 工程里，免得打包源码时带出去）。
     // 以后所有版本都必须用同一个密钥签名，朋友手机上才能直接覆盖升级。
-    val keyProps = rootProject.file("../签名密钥/keystore.properties")
+    val keyProps = ldKeystoreProps?.let { file(it) } ?: rootProject.file("../签名密钥/keystore.properties")
     signingConfigs {
         if (keyProps.exists()) {
             create("release") {
@@ -173,9 +179,12 @@ val syncPythonCore = tasks.register<Sync>("syncPythonCore") {
     // 内置内核的版本号：App 里在线更新内核时，只有比它新才会使用下载的版本
     inputs.property("ytDlpVersion", ytDlpVersion)
     inputs.property("ytDlpEjsVersion", ytDlpEjsVersion)
+    inputs.property("ldUpdateRepo", ldUpdateRepo)
+    inputs.property("ldReleaseVersion", ldVersionName ?: "")
     doLast {
         layout.buildDirectory.file("pycore/app/_bundled.py").get().asFile.writeText(
-            "# 构建时生成，不要手改\nYTDLP = '$ytDlpVersion'\nYTDLP_EJS = '$ytDlpEjsVersion'\n")
+            "# 构建时生成，不要手改\nYTDLP = '$ytDlpVersion'\nYTDLP_EJS = '$ytDlpEjsVersion'\n"
+            + "UPDATE_REPO = '$ldUpdateRepo'\nRELEASE_VERSION = '${ldVersionName ?: ""}'\n")
     }
 }
 tasks.named("preBuild") { dependsOn(syncPythonCore) }
